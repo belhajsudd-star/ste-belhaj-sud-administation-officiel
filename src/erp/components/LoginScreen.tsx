@@ -2,16 +2,18 @@ import React, { useState } from 'react';
 import {
   ArrowLeft,
   ArrowRight,
-  CheckCircle2,
+  Check,
+  Copy,
   Eye,
   EyeOff,
   KeyRound,
+  Lock,
   Mail,
   ShieldCheck,
   Truck,
   Users,
   Wrench,
-  Lock,
+  X,
 } from 'lucide-react';
 import { useApp } from '../store';
 import { isRtlLanguage } from '../i18n';
@@ -19,20 +21,15 @@ import { LanguageSwitcher } from './LanguageSwitcher';
 import { MotorxiaLogo } from './Brand';
 
 type LoginMode = 'admin' | 'employee';
-type ResetStep = 1 | 2 | 3 | 'done';
 
 export const LoginScreen: React.FC = () => {
   const {
     adminEmail,
     adminSetupRequired,
-    envPasswordConfigured,
     authStatusLoaded,
     setupAdmin,
     loginAsAdmin,
     loginAsEmployee,
-    requestPasswordReset,
-    verifyPasswordResetCode,
-    confirmPasswordReset,
     language,
     t,
   } = useApp();
@@ -52,22 +49,116 @@ export const LoginScreen: React.FC = () => {
   const [error, setError] = useState<string>('');
   const [submitting, setSubmitting] = useState(false);
 
-  // Forgot password / code 3-step recovery state
-  const [resetOpen, setResetOpen] = useState(false);
-  const [resetStep, setResetStep] = useState<ResetStep>(1);
-  const [resetIdentifier, setResetIdentifier] = useState('');
-  const [resetId, setResetId] = useState('');
-  const [resetAccountType, setResetAccountType] = useState<'admin' | 'employee' | null>(null);
-  const [resetAccountLabel, setResetAccountLabel] = useState('');
-  const [resetInfoMessage, setResetInfoMessage] = useState('');
-  const [resetDemoCode, setResetDemoCode] = useState<string | null>(null);
-  const [resetOtpInput, setResetOtpInput] = useState('');
-  const [resetToken, setResetToken] = useState('');
-  const [newResetCode, setNewResetCode] = useState('');
-  const [confirmResetCode, setConfirmResetCode] = useState('');
-  const [showNewResetCode, setShowNewResetCode] = useState(false);
-  const [resetSuccessMessage, setResetSuccessMessage] = useState('');
-  const [resetUpdatedCode, setResetUpdatedCode] = useState<string | null>(null);
+  // Admin-only 3-step modal state (UI only; never exposes or overwrites server secrets)
+  const [forgotOpen, setForgotOpen] = useState(false);
+  const [forgotStep, setForgotStep] = useState<1 | 2 | 3 | 'done'>(1);
+  const [forgotTarget, setForgotTarget] = useState('');
+  const [forgotGeneratedCode, setForgotGeneratedCode] = useState('');
+  const [forgotCodeCopied, setForgotCodeCopied] = useState(false);
+  const [forgotCode, setForgotCode] = useState('');
+  const [forgotNewPassword, setForgotNewPassword] = useState('');
+  const [forgotConfirmPassword, setForgotConfirmPassword] = useState('');
+  const [forgotError, setForgotError] = useState('');
+
+  const createLocalTestCode = (): string => {
+    const buf = new Uint32Array(1);
+    crypto.getRandomValues(buf);
+    return String(100000 + (buf[0] % 900000));
+  };
+
+  const openForgotModal = () => {
+    setForgotTarget(email.trim());
+    setForgotGeneratedCode('');
+    setForgotCodeCopied(false);
+    setForgotCode('');
+    setForgotNewPassword('');
+    setForgotConfirmPassword('');
+    setForgotError('');
+    setForgotStep(1);
+    setForgotOpen(true);
+  };
+
+  const closeForgotModal = () => {
+    setForgotOpen(false);
+    setForgotError('');
+  };
+
+  const handleCopyTestCode = async () => {
+    if (!forgotGeneratedCode) return;
+    try {
+      await navigator.clipboard.writeText(forgotGeneratedCode);
+      setForgotCodeCopied(true);
+      setTimeout(() => setForgotCodeCopied(false), 1800);
+    } catch {
+      // Ignore clipboard failure in restricted iframes
+    }
+  };
+
+  const handleForgotSend = (e: React.FormEvent) => {
+    e.preventDefault();
+    setForgotError('');
+    if (!forgotTarget.trim()) {
+      setForgotError(
+        t(
+          'Veuillez entrer votre Email ou Téléphone.',
+          'يرجى إدخال البريد الإلكتروني أو رقم الهاتف.',
+          'Please enter your Email or Phone number.'
+        )
+      );
+      return;
+    }
+    setForgotGeneratedCode(createLocalTestCode());
+    setForgotCodeCopied(false);
+    setForgotCode('');
+    setForgotStep(2);
+  };
+
+  const handleForgotVerify = (e: React.FormEvent) => {
+    e.preventDefault();
+    setForgotError('');
+    const clean = forgotCode.trim();
+    if (!/^\d{6}$/.test(clean)) {
+      setForgotError(
+        t(
+          'Veuillez entrer un code de confirmation à 6 chiffres.',
+          'يرجى إدخال رمز تأكيد مكون من 6 أرقام.',
+          'Please enter a 6-digit confirmation code.'
+        )
+      );
+      return;
+    }
+    if (forgotGeneratedCode && clean !== forgotGeneratedCode) {
+      setForgotError('Code de confirmation incorrect.');
+      return;
+    }
+    setForgotStep(3);
+  };
+
+  const handleForgotChange = (e: React.FormEvent) => {
+    e.preventDefault();
+    setForgotError('');
+    if (forgotNewPassword.length < 6) {
+      setForgotError(
+        t(
+          'Le nouveau mot de passe doit contenir au moins 6 caractères.',
+          'يجب أن تتكون كلمة المرور الجديدة من 6 أحرف على الأقل.',
+          'New password must be at least 6 characters.'
+        )
+      );
+      return;
+    }
+    if (forgotNewPassword !== forgotConfirmPassword) {
+      setForgotError(
+        t(
+          'Les mots de passe ne correspondent pas.',
+          'كلمتا المرور غير متطابقتين.',
+          'Passwords do not match.'
+        )
+      );
+      return;
+    }
+    setForgotStep('done');
+  };
 
   const isArabic = isRtlLanguage(language);
 
@@ -81,11 +172,23 @@ export const LoginScreen: React.FC = () => {
     }
     if (adminSetupRequired) {
       if (password.length < 6) {
-        setError(t('Le mot de passe doit contenir au moins 6 caractères.', 'يجب أن تتكون كلمة المرور من 6 أحرف على الأقل.', 'Password must be at least 6 characters.'));
+        setError(
+          t(
+            'Le mot de passe doit contenir au moins 6 caractères.',
+            'يجب أن تتكون كلمة المرور من 6 أحرف على الأقل.',
+            'Password must be at least 6 characters.'
+          )
+        );
         return;
       }
       if (password !== confirmPassword) {
-        setError(t('Les mots de passe ne correspondent pas.', 'كلمتا المرور غير متطابقتين.', 'Passwords do not match.'));
+        setError(
+          t(
+            'Les mots de passe ne correspondent pas.',
+            'كلمتا المرور غير متطابقتين.',
+            'Passwords do not match.'
+          )
+        );
         return;
       }
       setSubmitting(true);
@@ -103,7 +206,14 @@ export const LoginScreen: React.FC = () => {
     const res = await loginAsAdmin(cleanEmail, password);
     setSubmitting(false);
     if (!res.ok) {
-      setError(res.error || t('Email ou mot de passe incorrect.', 'البريد أو كلمة المرور غير صحيحة.', 'Incorrect email or password.'));
+      setError(
+        res.error ||
+          t(
+            'Email ou mot de passe incorrect.',
+            'البريد أو كلمة المرور غير صحيحة.',
+            'Incorrect email or password.'
+          )
+      );
     }
   };
 
@@ -113,13 +223,7 @@ export const LoginScreen: React.FC = () => {
     const cleanEmail = employeeEmail.trim();
     const cleanCode = employeeCode.trim();
     if (!cleanEmail) {
-      setError(
-        t(
-          'Entrez votre Email employé.',
-          'أدخل بريد الموظف الإلكتروني.',
-          'Enter your Employee Email.'
-        )
-      );
+      setError(t('Entrez votre Email employé.', 'أدخل بريد الموظف الإلكتروني.', 'Enter your Employee Email.'));
       return;
     }
     if (!cleanCode) {
@@ -152,158 +256,6 @@ export const LoginScreen: React.FC = () => {
     setError('');
   };
 
-  const openResetFlow = () => {
-    setError('');
-    setResetOpen(true);
-    setResetStep(1);
-    setResetIdentifier(mode === 'admin' ? email.trim() : employeeEmail.trim());
-    setResetId('');
-    setResetAccountType(null);
-    setResetAccountLabel('');
-    setResetInfoMessage('');
-    setResetDemoCode(null);
-    setResetOtpInput('');
-    setResetToken('');
-    setNewResetCode('');
-    setConfirmResetCode('');
-    setShowNewResetCode(false);
-    setResetSuccessMessage('');
-    setResetUpdatedCode(null);
-  };
-
-  const closeResetFlow = (returnToMode?: LoginMode) => {
-    setResetOpen(false);
-    setError('');
-    if (returnToMode) {
-      setMode(returnToMode);
-      if (returnToMode === 'admin') {
-        setPassword('');
-      } else if (resetUpdatedCode) {
-        setEmployeeCode(resetUpdatedCode);
-      } else {
-        setEmployeeCode('');
-      }
-    }
-  };
-
-  const handleResetRequest = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setError('');
-    const clean = resetIdentifier.trim();
-    if (!clean) {
-      setError(
-        t(
-          'Entrez votre Email ou votre numéro de téléphone.',
-          'أدخل بريدك الإلكتروني أو رقم هاتفك.',
-          'Enter your Email or phone number.'
-        )
-      );
-      return;
-    }
-    setSubmitting(true);
-    const res = await requestPasswordReset(clean, mode);
-    setSubmitting(false);
-    if (!res.ok || !res.resetId) {
-      setError(
-        res.error ||
-          t(
-            'Aucun compte trouvé avec cet Email ou numéro de téléphone.',
-            'لم يتم العثور على أي حساب بهذا البريد أو رقم الهاتف.',
-            'No account found with this Email or phone number.'
-          )
-      );
-      return;
-    }
-    setResetId(res.resetId);
-    setResetAccountType(res.accountType || mode);
-    setResetAccountLabel(res.accountLabel || '');
-    setResetDemoCode(res.demoMode && res.demoCode ? res.demoCode : null);
-    setResetInfoMessage(
-      res.message || 'Un code de confirmation a été envoyé à ton Email / Téléphone'
-    );
-    setResetOtpInput('');
-    setResetStep(2);
-  };
-
-  const handleResetVerify = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setError('');
-    const cleanOtp = resetOtpInput.trim();
-    if (!/^\d{6}$/.test(cleanOtp)) {
-      setError(
-        t(
-          'Entrez le code de confirmation à 6 chiffres.',
-          'أدخل رمز التأكيد المكون من 6 أرقام.',
-          'Enter the 6-digit confirmation code.'
-        )
-      );
-      return;
-    }
-    setSubmitting(true);
-    const res = await verifyPasswordResetCode(resetId, cleanOtp);
-    setSubmitting(false);
-    if (!res.ok || !res.resetToken) {
-      setError(res.error || t('Code de confirmation incorrect.', 'رمز التأكيد غير صحيح.', 'Incorrect confirmation code.'));
-      return;
-    }
-    setResetToken(res.resetToken);
-    if (res.accountType) setResetAccountType(res.accountType);
-    setNewResetCode('');
-    setConfirmResetCode('');
-    setResetStep(3);
-  };
-
-  const handleResetConfirm = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setError('');
-    if (!newResetCode || !confirmResetCode) {
-      setError(
-        t(
-          'Veuillez remplir les deux champs du nouveau code.',
-          'المرجو ملء خانتي الرمز الجديد.',
-          'Please fill both new code fields.'
-        )
-      );
-      return;
-    }
-    if (newResetCode !== confirmResetCode) {
-      setError('Les codes ne correspondent pas');
-      return;
-    }
-    if (resetAccountType === 'admin' && newResetCode.length < 6) {
-      setError(
-        t(
-          'Le nouveau mot de passe Admin doit contenir au moins 6 caractères.',
-          'يجب أن تتكون كلمة مرور الإدارة الجديدة من 6 أحرف على الأقل.',
-          'New Admin password must be at least 6 characters.'
-        )
-      );
-      return;
-    }
-    if (resetAccountType === 'employee' && newResetCode.trim().length < 2) {
-      setError(
-        t(
-          'Le nouveau code doit contenir au moins 2 caractères.',
-          'يجب أن يتكون الرمز الجديد من حرفين على الأقل.',
-          'New code must be at least 2 characters.'
-        )
-      );
-      return;
-    }
-    setSubmitting(true);
-    const res = await confirmPasswordReset(resetToken, newResetCode, confirmResetCode);
-    setSubmitting(false);
-    if (!res.ok) {
-      setError(res.error || t('Impossible de changer le code.', 'تعذر تغيير الرمز.', 'Could not change the code.'));
-      return;
-    }
-    setResetUpdatedCode(res.updatedCode || null);
-    setResetSuccessMessage(
-      res.message || 'Ton code a été changé avec succès, connecte-toi avec le nouveau code'
-    );
-    setResetStep('done');
-  };
-
   return (
     <div dir="ltr" className="min-h-[100dvh] w-full flex flex-col lg:flex-row bg-[#FFFFFF] overflow-x-hidden">
       {/* Left 50%: Clean corporate white brand showcase */}
@@ -324,7 +276,11 @@ export const LoginScreen: React.FC = () => {
               STE BELHAJ SUD
             </h1>
             <p className="text-[14px] text-[#5A6B7A] font-normal">
-              {t('La puissance au service de votre route', 'القوة في خدمة طريقك', 'Power at the service of your road')}
+              {t(
+                'La puissance au service de votre route',
+                'القوة في خدمة طريقك',
+                'Power at the service of your road'
+              )}
             </p>
           </div>
 
@@ -360,7 +316,12 @@ export const LoginScreen: React.FC = () => {
         </div>
 
         <p className="text-xs text-[#64748B]">
-          © {new Date().getFullYear()} STE BELHAJ SUD — {t('Distribution officielle lubrifiants', 'التوزيع الرسمي للزيوت ومواد التشحيم', 'Official lubricants distribution')}
+          © {new Date().getFullYear()} STE BELHAJ SUD —{' '}
+          {t(
+            'Distribution officielle lubrifiants',
+            'التوزيع الرسمي للزيوت ومواد التشحيم',
+            'Official lubricants distribution'
+          )}
         </p>
       </section>
 
@@ -376,611 +337,519 @@ export const LoginScreen: React.FC = () => {
 
         {/* Wide White Login Card */}
         <div className="w-full max-w-[520px] bg-[#FFFFFF] rounded-[20px] shadow-[0_18px_45px_rgba(26,58,122,0.1)] border border-[#E2EAF4] p-8 sm:p-11">
-          {resetOpen ? (
-            <div className="space-y-5">
-              <div className="flex items-start justify-between gap-3">
-                <div>
-                  <h2 className="text-[20px] font-bold text-[#0F2A4A] leading-[1.4] text-start">
-                    {t('Mot de passe / Code oublié ?', 'نسيت كلمة المرور / الرمز؟', 'Forgot Password / Code?')}
-                  </h2>
-                  <p className="text-sm text-[#64748B] mt-1 text-start">
-                    {resetStep === 1 &&
-                      t(
-                        'Étape 1/3 — Demander le code de confirmation',
-                        'الخطوة 1/3 — طلب رمز التأكيد',
-                        'Step 1/3 — Request confirmation code'
-                      )}
-                    {resetStep === 2 &&
-                      t(
-                        'Étape 2/3 — Vérifier le code reçu',
-                        'الخطوة 2/3 — التحقق من الرمز المستلم',
-                        'Step 2/3 — Verify received code'
-                      )}
-                    {resetStep === 3 &&
-                      t(
-                        'Étape 3/3 — Choisir un nouveau code',
-                        'الخطوة 3/3 — اختيار رمز جديد',
-                        'Step 3/3 — Choose a new code'
-                      )}
-                    {resetStep === 'done' &&
-                      t('Réinitialisation terminée', 'تمت إعادة التعيين بنجاح', 'Reset complete')}
-                  </p>
+          <div className="text-center mb-6">
+            <h2 className="text-[20px] font-bold text-[#0F2A4A] leading-[1.4] text-start">
+              {t('Connexion', 'تسجيل الدخول', 'Sign In')}
+            </h2>
+            <p className="text-sm text-[#64748B] mt-1.5 text-start">
+              {t(
+                'Accédez au stock unique partagé STE BELHAJ SUD.',
+                'ادخل إلى المخزون الموحد والمشترك لـ STE BELHAJ SUD.',
+                'Access the shared STE BELHAJ SUD inventory.'
+              )}
+            </p>
+          </div>
+
+          {/* 2 Modes Switcher: ADMIN / EMPLOYÉ */}
+          <div className="grid grid-cols-2 gap-2 p-1.5 rounded-2xl bg-[#F2F6FC] border border-[#D6E2F0] mb-6">
+            <button
+              type="button"
+              onClick={() => switchMode('admin')}
+              className={`py-3 px-3 rounded-xl text-sm font-bold inline-flex items-center justify-center gap-2 transition-all cursor-pointer ${
+                mode === 'admin'
+                  ? 'bg-[#1A3A7A] text-white shadow-[0_6px_16px_rgba(26,58,122,0.22)]'
+                  : 'text-[#5A6B7A] hover:text-[#1A3A7A]'
+              }`}
+            >
+              <ShieldCheck className="w-4 h-4 shrink-0" />
+              <span>ADMIN</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => switchMode('employee')}
+              className={`py-3 px-3 rounded-xl text-sm font-bold inline-flex items-center justify-center gap-2 transition-all cursor-pointer ${
+                mode === 'employee'
+                  ? 'bg-[#FF7A00] text-white shadow-[0_6px_16px_rgba(255,122,0,0.28)]'
+                  : 'text-[#5A6B7A] hover:text-[#1A3A7A]'
+              }`}
+            >
+              <Users className="w-4 h-4 shrink-0" />
+              <span>{t('EMPLOYÉ', 'موظف', 'EMPLOYEE')}</span>
+            </button>
+          </div>
+
+          {mode === 'admin' ? (
+            <form onSubmit={handleAdminSubmit} className="space-y-4">
+              {authStatusLoaded && adminSetupRequired && (
+                <div className="p-3.5 rounded-xl bg-[#FFF4E8] border border-[#FF7A00]/40 text-xs text-[#0F2A4A] leading-relaxed">
+                  <strong className="text-[#FF7A00] block mb-0.5">
+                    {t('Configuration initiale Admin', 'الإعداد الأولي لحساب الإدارة', 'Initial Admin Setup')}
+                  </strong>
+                  {t(
+                    'Créez votre mot de passe Admin pour sécuriser le compte belhajsudd@gmail.com.',
+                    'أنشئ كلمة مرور الإدارة لحماية الحساب belhajsudd@gmail.com.',
+                    'Create your Admin password to secure belhajsudd@gmail.com.'
+                  )}
                 </div>
-                <button
-                  type="button"
-                  onClick={() => closeResetFlow()}
-                  className="text-xs font-semibold text-[#1A3A7A] hover:text-[#FF7A00] inline-flex items-center gap-1 shrink-0 py-1.5 px-2.5 rounded-lg bg-[#F2F6FC] cursor-pointer transition-colors"
+              )}
+
+              <div>
+                <label
+                  htmlFor="mx-admin-email"
+                  className="flex items-center gap-2 text-xs font-semibold text-[#1A3A7A] uppercase mb-2"
                 >
-                  <ArrowLeft className="w-3.5 h-3.5" />
-                  <span>{t('Retour', 'رجوع', 'Back')}</span>
-                </button>
+                  <Mail className="w-4 h-4 text-[#FF7A00]" />
+                  {t('Email Admin', 'بريد الإدارة', 'Admin Email')}
+                </label>
+                <input
+                  id="mx-admin-email"
+                  type="email"
+                  autoComplete="email"
+                  value={email}
+                  onChange={(e) => {
+                    setError('');
+                    setEmail(e.target.value);
+                  }}
+                  placeholder={adminEmail}
+                  dir="ltr"
+                  className="w-full bg-[#FFFFFF] border-2 border-[#D6E2F0] focus:border-[#1A3A7A] rounded-xl px-4 py-3.5 text-sm font-medium text-[#0F2A4A] outline-none focus:ring-4 focus:ring-[#1A3A7A]/10 transition-all"
+                />
               </div>
 
-              {/* 3-step indicator */}
-              {resetStep !== 'done' && (
-                <div className="grid grid-cols-3 gap-2">
-                  {[
-                    { n: 1, label: t('Demande', 'الطلب', 'Request') },
-                    { n: 2, label: t('Confirmation', 'التأكيد', 'Confirm') },
-                    { n: 3, label: t('Nouveau Code', 'رمز جديد', 'New Code') },
-                  ].map((s) => {
-                    const active = resetStep === s.n;
-                    const done = typeof resetStep === 'number' && resetStep > s.n;
-                    return (
-                      <div
-                        key={s.n}
-                        className={`rounded-xl border px-2.5 py-2 text-center text-[11px] font-bold transition-all ${
-                          active
-                            ? 'bg-[#1A3A7A] border-[#1A3A7A] text-white'
-                            : done
-                              ? 'bg-[#FFF4E8] border-[#FF7A00]/40 text-[#C2410C]'
-                              : 'bg-[#F2F6FC] border-[#D6E2F0] text-[#64748B]'
-                        }`}
-                      >
-                        {s.n}. {s.label}
-                      </div>
-                    );
-                  })}
-                </div>
-              )}
-
-              {resetStep === 1 && (
-                <form onSubmit={handleResetRequest} className="space-y-4">
-                  <div>
-                    <label
-                      htmlFor="mx-reset-identifier"
-                      className="flex items-center gap-2 text-xs font-semibold text-[#1A3A7A] uppercase mb-2"
-                    >
-                      <Mail className="w-4 h-4 text-[#FF7A00]" />
-                      {t('Email ou Numéro téléphone', 'البريد الإلكتروني أو رقم الهاتف', 'Email or Phone number')}
-                    </label>
-                    <input
-                      id="mx-reset-identifier"
-                      type="text"
-                      value={resetIdentifier}
-                      onChange={(e) => {
-                        setError('');
-                        setResetIdentifier(e.target.value);
-                      }}
-                      placeholder="ahmed.test@gmail.com / 05 28 26 79 86"
-                      dir="ltr"
-                      className="w-full bg-[#FFFFFF] border-2 border-[#D6E2F0] focus:border-[#1A3A7A] rounded-xl px-4 py-3.5 text-sm font-medium text-[#0F2A4A] outline-none focus:ring-4 focus:ring-[#1A3A7A]/10 transition-all"
-                    />
-                  </div>
-
-                  {envPasswordConfigured && mode === 'admin' && (
-                    <div className="p-3 rounded-xl bg-[#F2F6FC] border border-[#D6E2F0] text-xs text-[#5A6B7A] leading-relaxed">
-                      {t(
-                        'Note : le mot de passe Admin est actuellement défini dans les Secrets serveur (ADMIN_PASSWORD). Pour le modifier, mettez-le à jour dans Paramètres → Secrets. La réinitialisation 3 étapes fonctionne immédiatement pour les comptes Employé.',
-                        'ملاحظة: كلمة مرور الإدارة محددة حاليًا في إعدادات السيرفر (ADMIN_PASSWORD). لتغييرها عدّلها في الإعدادات. إعادة التعيين من 3 خطوات تعمل فورًا للموظفين.',
-                        'Note: the Admin password is set via server secret (ADMIN_PASSWORD). Update it in Settings → Secrets. The 3-step reset works immediately for Employees.'
-                      )}
-                    </div>
-                  )}
-
-                  {error && (
-                    <p className="text-xs text-[#C2410C] font-semibold bg-[#FFF4E8] border border-[#FF7A00]/35 rounded-xl py-2.5 px-3.5">
-                      {error}
-                    </p>
-                  )}
-
-                  <button
-                    type="submit"
-                    disabled={submitting}
-                    className="w-full cursor-pointer disabled:opacity-60 bg-[#1A3A7A] hover:bg-[#0F2A4A] text-white text-sm sm:text-base font-bold py-4 rounded-xl flex items-center justify-center gap-2.5 shadow-[0_10px_24px_rgba(26,58,122,0.22)] active:scale-[0.99] transition-all"
-                  >
-                    <span>
-                      {submitting
-                        ? t('Envoi en cours...', 'جاري الإرسال...', 'Sending...')
-                        : t('Envoyer le code de confirmation', 'إرسال رمز التأكيد', 'Send confirmation code')}
-                    </span>
-                    {isArabic ? <ArrowLeft className="w-5 h-5" /> : <ArrowRight className="w-5 h-5" />}
-                  </button>
-
-                  <p className="text-xs text-center text-[#64748B]">
-                    {t(
-                      'Fonctionne pour Admin et Employé. Mode DÉMO actif pour tester la réception du code à l’écran.',
-                      'يعمل للمدير والموظف. وضع التجربة مفعّل لعرض الرمز على الشاشة للاختبار.',
-                      'Works for both Admin and Employee. DEMO mode displays the code on screen for testing.'
-                    )}
-                  </p>
-                </form>
-              )}
-
-              {resetStep === 2 && (
-                <form onSubmit={handleResetVerify} className="space-y-4">
-                  <div className="p-3.5 rounded-xl bg-[#F2F6FC] border border-[#D6E2F0] text-xs text-[#0F2A4A] leading-relaxed">
-                    <strong className="text-[#1A3A7A] block mb-0.5">{resetInfoMessage}</strong>
-                    {resetAccountLabel && (
-                      <span className="text-[#5A6B7A]">
-                        {t('Compte détecté :', 'الحساب:', 'Account:')}{' '}
-                        <span className="font-semibold text-[#0F2A4A]">
-                          {resetAccountLabel} ({resetAccountType === 'admin' ? 'ADMIN' : t('EMPLOYÉ', 'موظف', 'EMPLOYEE')})
-                        </span>
-                      </span>
-                    )}
-                  </div>
-
-                  {resetDemoCode && (
-                    <div className="p-4 rounded-xl bg-[#FFF4E8] border-2 border-[#FF7A00]/50 text-center space-y-1">
-                      <span className="text-[11px] font-bold uppercase tracking-wide text-[#C2410C] block">
-                        {t('Mode DÉMO — Code de confirmation (Email / SMS bientôt)', 'وضع التجربة — رمز التأكيد (البريد/SMS قريبًا)', 'DEMO Mode — Confirmation code')}
-                      </span>
-                      <div
-                        dir="ltr"
-                        className="text-3xl font-extrabold tracking-[0.25em] text-[#0F2A4A] select-all"
-                      >
-                        {resetDemoCode}
-                      </div>
-                    </div>
-                  )}
-
-                  <div>
-                    <label
-                      htmlFor="mx-reset-otp"
-                      className="flex items-center gap-2 text-xs font-semibold text-[#1A3A7A] uppercase mb-2"
-                    >
-                      <KeyRound className="w-4 h-4 text-[#FF7A00]" />
-                      {t('Code de confirmation reçu', 'رمز التأكيد المستلم', 'Received confirmation code')}
-                    </label>
-                    <input
-                      id="mx-reset-otp"
-                      type="text"
-                      inputMode="numeric"
-                      maxLength={6}
-                      value={resetOtpInput}
-                      onChange={(e) => {
-                        setError('');
-                        setResetOtpInput(e.target.value.replace(/\D/g, '').slice(0, 6));
-                      }}
-                      placeholder="123456"
-                      dir="ltr"
-                      className="w-full bg-[#FFFFFF] border-2 border-[#1A3A7A] focus:border-[#FF7A00] rounded-xl px-4 py-3.5 text-center text-xl font-bold tracking-[0.2em] text-[#0F2A4A] placeholder:text-[#94A3B8] placeholder:font-medium placeholder:tracking-normal outline-none focus:ring-4 focus:ring-[#FF7A00]/15 transition-all"
-                    />
-                  </div>
-
-                  {error && (
-                    <p className="text-xs text-[#C2410C] font-semibold bg-[#FFF4E8] border border-[#FF7A00]/35 rounded-xl py-2.5 px-3.5">
-                      {error}
-                    </p>
-                  )}
-
-                  <div className="flex flex-col sm:flex-row gap-2.5">
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setError('');
-                        setResetStep(1);
-                      }}
-                      className="sm:w-1/3 py-3.5 px-4 rounded-xl border border-[#D6E2F0] text-sm font-semibold text-[#5A6B7A] hover:text-[#1A3A7A] hover:bg-[#F2F6FC] cursor-pointer transition-colors"
-                    >
-                      {t('Renvoyer', 'إعادة الإرسال', 'Resend')}
-                    </button>
-                    <button
-                      type="submit"
-                      disabled={submitting}
-                      className="flex-1 cursor-pointer disabled:opacity-60 bg-[#FF7A00] hover:bg-[#E86E00] text-white text-base font-bold py-3.5 rounded-xl flex items-center justify-center gap-2 shadow-[0_10px_24px_rgba(255,122,0,0.28)] active:scale-[0.99] transition-all"
-                    >
-                      <span>{submitting ? t('Vérification...', 'جاري التحقق...', 'Verifying...') : t('Vérifier', 'تحقق', 'Verify')}</span>
-                      {isArabic ? <ArrowLeft className="w-5 h-5" /> : <ArrowRight className="w-5 h-5" />}
-                    </button>
-                  </div>
-                </form>
-              )}
-
-              {resetStep === 3 && (
-                <form onSubmit={handleResetConfirm} className="space-y-4">
-                  <div className="p-3 rounded-xl bg-[#F2F6FC] border border-[#D6E2F0] text-xs text-[#5A6B7A]">
-                    {resetAccountType === 'admin'
-                      ? t(
-                          'Choisissez le nouveau mot de passe Admin (6 caractères minimum).',
-                          'اختر كلمة مرور الإدارة الجديدة (6 أحرف على الأقل).',
-                          'Choose your new Admin password (at least 6 characters).'
-                        )
-                      : t(
-                          'Choisissez votre nouveau Code Employé (ex: EMP-015 ou code personnel).',
-                          'اختر رمز الموظف الجديد (مثال: EMP-015).',
-                          'Choose your new Employee Code (e.g. EMP-015).'
-                        )}
-                  </div>
-
-                  <div>
-                    <label
-                      htmlFor="mx-reset-new-code"
-                      className="flex items-center gap-2 text-xs font-semibold text-[#1A3A7A] uppercase mb-2"
-                    >
-                      <Lock className="w-4 h-4 text-[#FF7A00]" />
-                      {t('Nouveau Code', 'الرمز الجديد', 'New Code')}
-                    </label>
-                    <div className="bg-[#FFFFFF] border-2 border-[#D6E2F0] focus-within:border-[#1A3A7A] rounded-xl flex items-center px-4 py-3.5 focus-within:ring-4 focus-within:ring-[#1A3A7A]/10 transition-all">
-                      <input
-                        id="mx-reset-new-code"
-                        type={showNewResetCode ? 'text' : 'password'}
-                        autoComplete="new-password"
-                        value={newResetCode}
-                        onChange={(e) => {
-                          setError('');
-                          setNewResetCode(e.target.value);
-                        }}
-                        placeholder={resetAccountType === 'admin' ? '••••••••' : 'EMP-015'}
-                        dir="ltr"
-                        className="w-full border-none outline-none bg-transparent text-sm font-semibold text-[#0F2A4A]"
-                      />
-                      <button
-                        type="button"
-                        onClick={() => setShowNewResetCode((v) => !v)}
-                        aria-label={showNewResetCode ? t('Masquer', 'إخفاء', 'Hide') : t('Afficher', 'إظهار', 'Show')}
-                        className="text-[#64748B] hover:text-[#1A3A7A] p-1 shrink-0 cursor-pointer"
-                      >
-                        {showNewResetCode ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
-                      </button>
-                    </div>
-                  </div>
-
-                  <div>
-                    <label
-                      htmlFor="mx-reset-confirm-code"
-                      className="flex items-center gap-2 text-xs font-semibold text-[#1A3A7A] uppercase mb-2"
-                    >
-                      <Lock className="w-4 h-4 text-[#FF7A00]" />
-                      {t('Confirmer le Nouveau Code', 'تأكيد الرمز الجديد', 'Confirm New Code')}
-                    </label>
-                    <input
-                      id="mx-reset-confirm-code"
-                      type={showNewResetCode ? 'text' : 'password'}
-                      autoComplete="new-password"
-                      value={confirmResetCode}
-                      onChange={(e) => {
-                        setError('');
-                        setConfirmResetCode(e.target.value);
-                      }}
-                      placeholder={resetAccountType === 'admin' ? '••••••••' : 'EMP-015'}
-                      dir="ltr"
-                      className="w-full bg-[#FFFFFF] border-2 border-[#D6E2F0] focus:border-[#1A3A7A] rounded-xl px-4 py-3.5 text-sm font-semibold text-[#0F2A4A] outline-none focus:ring-4 focus:ring-[#1A3A7A]/10 transition-all"
-                    />
-                  </div>
-
-                  {error && (
-                    <p className="text-xs text-[#C2410C] font-semibold bg-[#FFF4E8] border border-[#FF7A00]/35 rounded-xl py-2.5 px-3.5">
-                      {error}
-                    </p>
-                  )}
-
-                  <button
-                    type="submit"
-                    disabled={submitting}
-                    className="w-full cursor-pointer disabled:opacity-60 bg-[#1A3A7A] hover:bg-[#0F2A4A] text-white text-base font-bold py-4 rounded-xl flex items-center justify-center gap-2.5 shadow-[0_10px_24px_rgba(26,58,122,0.22)] active:scale-[0.99] transition-all"
-                  >
-                    <span>
-                      {submitting
-                        ? t('Mise à jour...', 'جاري التحديث...', 'Updating...')
-                        : t('Changer le Code', 'تغيير الرمز', 'Change Code')}
-                    </span>
-                    {isArabic ? <ArrowLeft className="w-5 h-5" /> : <ArrowRight className="w-5 h-5" />}
-                  </button>
-                </form>
-              )}
-
-              {resetStep === 'done' && (
-                <div className="space-y-5 text-center py-2">
-                  <div className="w-14 h-14 mx-auto rounded-full bg-[#ECFDF5] border border-[#10B981]/30 flex items-center justify-center text-[#059669]">
-                    <CheckCircle2 className="w-8 h-8" />
-                  </div>
-                  <div className="space-y-2">
-                    <p className="text-base font-bold text-[#0F2A4A] leading-relaxed">
-                      {resetSuccessMessage}
-                    </p>
-                    {resetUpdatedCode && (
-                      <p className="text-xs text-[#5A6B7A]">
-                        {t('Nouveau code employé :', 'رمز الموظف الجديد:', 'New employee code:')}{' '}
-                        <span className="font-bold text-[#1A3A7A]" dir="ltr">
-                          {resetUpdatedCode}
-                        </span>
-                      </p>
-                    )}
-                  </div>
+              <div>
+                <label
+                  htmlFor="mx-admin-password"
+                  className="flex items-center gap-2 text-xs font-semibold text-[#1A3A7A] uppercase mb-2"
+                >
+                  <Lock className="w-4 h-4 text-[#FF7A00]" />
+                  {adminSetupRequired
+                    ? t('Choisir un mot de passe', 'اختر كلمة مرور', 'Choose a password')
+                    : t('Mot de passe', 'كلمة المرور', 'Password')}
+                </label>
+                <div className="bg-[#FFFFFF] border-2 border-[#D6E2F0] focus-within:border-[#1A3A7A] rounded-xl flex items-center px-4 py-3.5 focus-within:ring-4 focus-within:ring-[#1A3A7A]/10 transition-all">
+                  <input
+                    id="mx-admin-password"
+                    type={showPassword ? 'text' : 'password'}
+                    autoComplete={adminSetupRequired ? 'new-password' : 'current-password'}
+                    value={password}
+                    onChange={(e) => {
+                      setError('');
+                      setPassword(e.target.value);
+                    }}
+                    placeholder="••••••••"
+                    dir="ltr"
+                    className="w-full border-none outline-none bg-transparent text-sm font-medium text-[#0F2A4A]"
+                  />
                   <button
                     type="button"
-                    onClick={() => closeResetFlow(resetAccountType || mode)}
-                    className="w-full cursor-pointer bg-[#FF7A00] hover:bg-[#E86E00] text-white text-base font-bold py-4 rounded-xl flex items-center justify-center gap-2 shadow-[0_10px_24px_rgba(255,122,0,0.28)] active:scale-[0.99] transition-all"
+                    onClick={() => setShowPassword((v) => !v)}
+                    aria-label={showPassword ? t('Masquer', 'إخفاء', 'Hide') : t('Afficher', 'إظهار', 'Show')}
+                    className="text-[#64748B] hover:text-[#1A3A7A] p-1 shrink-0 cursor-pointer"
                   >
-                    <span>{t('Se connecter maintenant', 'تسجيل الدخول الآن', 'Sign in now')}</span>
-                    {isArabic ? <ArrowLeft className="w-5 h-5" /> : <ArrowRight className="w-5 h-5" />}
+                    {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
                   </button>
                 </div>
+              </div>
+
+              {adminSetupRequired && (
+                <div>
+                  <label
+                    htmlFor="mx-admin-confirm"
+                    className="flex items-center gap-2 text-xs font-semibold text-[#1A3A7A] uppercase mb-2"
+                  >
+                    <Lock className="w-4 h-4 text-[#FF7A00]" />
+                    {t('Confirmer le mot de passe', 'تأكيد كلمة المرور', 'Confirm password')}
+                  </label>
+                  <input
+                    id="mx-admin-confirm"
+                    type={showPassword ? 'text' : 'password'}
+                    autoComplete="new-password"
+                    value={confirmPassword}
+                    onChange={(e) => {
+                      setError('');
+                      setConfirmPassword(e.target.value);
+                    }}
+                    placeholder="••••••••"
+                    dir="ltr"
+                    className="w-full bg-[#FFFFFF] border-2 border-[#D6E2F0] focus:border-[#1A3A7A] rounded-xl px-4 py-3.5 text-sm font-medium text-[#0F2A4A] outline-none focus:ring-4 focus:ring-[#1A3A7A]/10 transition-all"
+                  />
+                </div>
               )}
-            </div>
-          ) : (
-            <>
-              <div className="text-center mb-6">
-                <h2 className="text-[20px] font-bold text-[#0F2A4A] leading-[1.4] text-start">
-                  {t('Connexion', 'تسجيل الدخول', 'Sign In')}
-                </h2>
-                <p className="text-sm text-[#64748B] mt-1.5 text-start">
-                  {t(
-                    'Accédez au stock unique partagé STE BELHAJ SUD.',
-                    'ادخل إلى المخزون الموحد والمشترك لـ STE BELHAJ SUD.',
-                    'Access the shared STE BELHAJ SUD inventory.'
-                  )}
+
+              {error && (
+                <p className="text-xs text-[#C2410C] font-semibold bg-[#FFF4E8] border border-[#FF7A00]/35 rounded-xl py-2.5 px-3.5">
+                  {error}
                 </p>
-              </div>
-
-              {/* 2 Modes Switcher: ADMIN / EMPLOYÉ */}
-              <div className="grid grid-cols-2 gap-2 p-1.5 rounded-2xl bg-[#F2F6FC] border border-[#D6E2F0] mb-6">
-                <button
-                  type="button"
-                  onClick={() => switchMode('admin')}
-                  className={`py-3 px-3 rounded-xl text-sm font-bold inline-flex items-center justify-center gap-2 transition-all cursor-pointer ${
-                    mode === 'admin'
-                      ? 'bg-[#1A3A7A] text-white shadow-[0_6px_16px_rgba(26,58,122,0.22)]'
-                      : 'text-[#5A6B7A] hover:text-[#1A3A7A]'
-                  }`}
-                >
-                  <ShieldCheck className="w-4 h-4 shrink-0" />
-                  <span>ADMIN</span>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => switchMode('employee')}
-                  className={`py-3 px-3 rounded-xl text-sm font-bold inline-flex items-center justify-center gap-2 transition-all cursor-pointer ${
-                    mode === 'employee'
-                      ? 'bg-[#FF7A00] text-white shadow-[0_6px_16px_rgba(255,122,0,0.28)]'
-                      : 'text-[#5A6B7A] hover:text-[#1A3A7A]'
-                  }`}
-                >
-                  <Users className="w-4 h-4 shrink-0" />
-                  <span>{t('EMPLOYÉ', 'موظف', 'EMPLOYEE')}</span>
-                </button>
-              </div>
-
-              {mode === 'admin' ? (
-                <form onSubmit={handleAdminSubmit} className="space-y-4">
-                  {authStatusLoaded && adminSetupRequired && (
-                    <div className="p-3.5 rounded-xl bg-[#FFF4E8] border border-[#FF7A00]/40 text-xs text-[#0F2A4A] leading-relaxed">
-                      <strong className="text-[#FF7A00] block mb-0.5">
-                        {t('Configuration initiale Admin', 'الإعداد الأولي لحساب الإدارة', 'Initial Admin Setup')}
-                      </strong>
-                      {t(
-                        'Créez votre mot de passe Admin pour sécuriser le compte belhajsudd@gmail.com.',
-                        'أنشئ كلمة مرور الإدارة لحماية الحساب belhajsudd@gmail.com.',
-                        'Create your Admin password to secure belhajsudd@gmail.com.'
-                      )}
-                    </div>
-                  )}
-
-                  <div>
-                    <label
-                      htmlFor="mx-admin-email"
-                      className="flex items-center gap-2 text-xs font-semibold text-[#1A3A7A] uppercase mb-2"
-                    >
-                      <Mail className="w-4 h-4 text-[#FF7A00]" />
-                      {t('Email Admin', 'بريد الإدارة', 'Admin Email')}
-                    </label>
-                    <input
-                      id="mx-admin-email"
-                      type="email"
-                      autoComplete="email"
-                      value={email}
-                      onChange={(e) => {
-                        setError('');
-                        setEmail(e.target.value);
-                      }}
-                      placeholder={adminEmail}
-                      dir="ltr"
-                      className="w-full bg-[#FFFFFF] border-2 border-[#D6E2F0] focus:border-[#1A3A7A] rounded-xl px-4 py-3.5 text-sm font-medium text-[#0F2A4A] outline-none focus:ring-4 focus:ring-[#1A3A7A]/10 transition-all"
-                    />
-                  </div>
-
-                  <div>
-                    <label
-                      htmlFor="mx-admin-password"
-                      className="flex items-center gap-2 text-xs font-semibold text-[#1A3A7A] uppercase mb-2"
-                    >
-                      <Lock className="w-4 h-4 text-[#FF7A00]" />
-                      {adminSetupRequired
-                        ? t('Choisir un mot de passe', 'اختر كلمة مرور', 'Choose a password')
-                        : t('Mot de passe', 'كلمة المرور', 'Password')}
-                    </label>
-                    <div className="bg-[#FFFFFF] border-2 border-[#D6E2F0] focus-within:border-[#1A3A7A] rounded-xl flex items-center px-4 py-3.5 focus-within:ring-4 focus-within:ring-[#1A3A7A]/10 transition-all">
-                      <input
-                        id="mx-admin-password"
-                        type={showPassword ? 'text' : 'password'}
-                        autoComplete={adminSetupRequired ? 'new-password' : 'current-password'}
-                        value={password}
-                        onChange={(e) => {
-                          setError('');
-                          setPassword(e.target.value);
-                        }}
-                        placeholder="••••••••"
-                        dir="ltr"
-                        className="w-full border-none outline-none bg-transparent text-sm font-medium text-[#0F2A4A]"
-                      />
-                      <button
-                        type="button"
-                        onClick={() => setShowPassword((v) => !v)}
-                        aria-label={showPassword ? t('Masquer', 'إخفاء', 'Hide') : t('Afficher', 'إظهار', 'Show')}
-                        className="text-[#64748B] hover:text-[#1A3A7A] p-1 shrink-0 cursor-pointer"
-                      >
-                        {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
-                      </button>
-                    </div>
-                    {!adminSetupRequired && (
-                      <div className="mt-2 flex justify-end">
-                        <button
-                          type="button"
-                          onClick={openResetFlow}
-                          className="text-xs font-semibold text-[#1A3A7A] hover:text-[#FF7A00] hover:underline cursor-pointer transition-colors"
-                        >
-                          {t('Mot de passe / Code oublié ?', 'نسيت كلمة المرور / الرمز؟', 'Forgot Password / Code?')}
-                        </button>
-                      </div>
-                    )}
-                  </div>
-
-                  {adminSetupRequired && (
-                    <div>
-                      <label
-                        htmlFor="mx-admin-confirm"
-                        className="flex items-center gap-2 text-xs font-semibold text-[#1A3A7A] uppercase mb-2"
-                      >
-                        <Lock className="w-4 h-4 text-[#FF7A00]" />
-                        {t('Confirmer le mot de passe', 'تأكيد كلمة المرور', 'Confirm password')}
-                      </label>
-                      <input
-                        id="mx-admin-confirm"
-                        type={showPassword ? 'text' : 'password'}
-                        autoComplete="new-password"
-                        value={confirmPassword}
-                        onChange={(e) => {
-                          setError('');
-                          setConfirmPassword(e.target.value);
-                        }}
-                        placeholder="••••••••"
-                        dir="ltr"
-                        className="w-full bg-[#FFFFFF] border-2 border-[#D6E2F0] focus:border-[#1A3A7A] rounded-xl px-4 py-3.5 text-sm font-medium text-[#0F2A4A] outline-none focus:ring-4 focus:ring-[#1A3A7A]/10 transition-all"
-                      />
-                    </div>
-                  )}
-
-                  {error && (
-                    <p className="text-xs text-[#C2410C] font-semibold bg-[#FFF4E8] border border-[#FF7A00]/35 rounded-xl py-2.5 px-3.5">
-                      {error}
-                    </p>
-                  )}
-
-                  <button
-                    type="submit"
-                    disabled={submitting}
-                    className="w-full cursor-pointer disabled:opacity-60 bg-[#1A3A7A] hover:bg-[#0F2A4A] text-white text-base font-bold py-4 rounded-xl flex items-center justify-center gap-2.5 shadow-[0_10px_24px_rgba(26,58,122,0.22)] active:scale-[0.99] transition-all mt-2"
-                  >
-                    <span>
-                      {submitting
-                        ? t('Connexion...', 'جاري الدخول...', 'Signing in...')
-                        : adminSetupRequired
-                          ? t('Créer mon accès Admin', 'إنشاء حساب الإدارة', 'Set up Admin access')
-                          : t('Connexion Admin', 'دخول الإدارة', 'Admin Sign In')}
-                    </span>
-                    {isArabic ? <ArrowLeft className="w-5 h-5" /> : <ArrowRight className="w-5 h-5" />}
-                  </button>
-
-                  <p className="text-xs text-center text-[#64748B] pt-1">
-                    {t(
-                      'Accès complet : stock, ventes, produits, rapports et gestion des codes employés.',
-                      'صلاحيات كاملة: المخزون، المبيعات، المنتجات، التقارير ورموز الموظفين.',
-                      'Full access: stock, sales, products, reports and employee code management.'
-                    )}
-                  </p>
-                </form>
-              ) : (
-                <form onSubmit={handleEmployeeSubmit} className="space-y-4">
-                  <div>
-                    <label
-                      htmlFor="mx-employee-email"
-                      className="flex items-center gap-2 text-xs font-semibold text-[#1A3A7A] uppercase mb-2"
-                    >
-                      <Mail className="w-4 h-4 text-[#FF7A00]" />
-                      {t('EMAIL EMPLOYÉ', 'بريد الموظف', 'EMPLOYEE EMAIL')}
-                    </label>
-                    <input
-                      id="mx-employee-email"
-                      type="email"
-                      autoComplete="email"
-                      value={employeeEmail}
-                      onChange={(e) => {
-                        setError('');
-                        setEmployeeEmail(e.target.value);
-                      }}
-                      placeholder="exemple@gmail.com"
-                      dir="ltr"
-                      className="w-full bg-[#FFFFFF] border-2 border-[#D6E2F0] focus:border-[#FF7A00] rounded-xl px-4 py-3.5 text-sm font-medium text-[#0F2A4A] placeholder:text-[#94A3B8] outline-none focus:ring-4 focus:ring-[#FF7A00]/15 transition-all"
-                    />
-                  </div>
-
-                  <div>
-                    <label
-                      htmlFor="mx-employee-code"
-                      className="flex items-center gap-2 text-xs font-semibold text-[#1A3A7A] uppercase mb-2"
-                    >
-                      <KeyRound className="w-4 h-4 text-[#FF7A00]" />
-                      {t('CODE EMPLOYÉ', 'رمز الموظف', 'EMPLOYEE CODE')}
-                    </label>
-                    <input
-                      id="mx-employee-code"
-                      type="text"
-                      autoComplete="off"
-                      value={employeeCode}
-                      onChange={(e) => {
-                        setError('');
-                        setEmployeeCode(e.target.value);
-                      }}
-                      placeholder="EMP-001"
-                      dir="ltr"
-                      className="w-full bg-[#FFFFFF] border-2 border-[#1A3A7A] focus:border-[#FF7A00] rounded-xl px-4 py-3.5 text-sm font-bold text-[#0F2A4A] placeholder:text-[#94A3B8] placeholder:font-medium outline-none focus:ring-4 focus:ring-[#FF7A00]/15 transition-all"
-                    />
-                    <div className="mt-2 flex justify-end">
-                      <button
-                        type="button"
-                        onClick={openResetFlow}
-                        className="text-xs font-semibold text-[#1A3A7A] hover:text-[#FF7A00] hover:underline cursor-pointer transition-colors"
-                      >
-                        {t('Mot de passe / Code oublié ?', 'نسيت كلمة المرور / الرمز؟', 'Forgot Password / Code?')}
-                      </button>
-                    </div>
-                  </div>
-
-                  {error && (
-                    <p className="text-xs text-[#C2410C] font-semibold bg-[#FFF4E8] border border-[#FF7A00]/35 rounded-xl py-2.5 px-3.5">
-                      {error}
-                    </p>
-                  )}
-
-                  <button
-                    type="submit"
-                    disabled={submitting}
-                    className="w-full cursor-pointer disabled:opacity-60 bg-[#FF7A00] hover:bg-[#E86E00] text-white text-base font-bold py-4 rounded-xl flex items-center justify-center gap-2.5 shadow-[0_10px_24px_rgba(255,122,0,0.28)] active:scale-[0.99] transition-all"
-                  >
-                    <span>
-                      {submitting
-                        ? t('Vérification...', 'جاري التحقق...', 'Checking...')
-                        : t('Entrer (Employé)', 'دخول (موظف)', 'Sign In (Employee)')}
-                    </span>
-                    {isArabic ? <ArrowLeft className="w-5 h-5" /> : <ArrowRight className="w-5 h-5" />}
-                  </button>
-
-                  <div className="p-3.5 rounded-xl bg-[#F2F6FC] border border-[#D6E2F0] text-xs text-[#5A6B7A] leading-relaxed text-center">
-                    {t(
-                      'Entrez votre Email ET votre Code employé (ex: EMP-001). Les deux doivent correspondre au même compte.',
-                      'أدخل بريدك الإلكتروني ورمز الموظف معًا (مثال: EMP-001). يجب أن يتطابقا مع نفس الحساب.',
-                      'Enter both your Email and Employee Code (e.g. EMP-001). Both must match the same account.'
-                    )}
-                  </div>
-                </form>
               )}
-            </>
+
+              <button
+                type="submit"
+                disabled={submitting}
+                className="w-full cursor-pointer disabled:opacity-60 bg-[#1A3A7A] hover:bg-[#0F2A4A] text-white text-base font-bold py-4 rounded-xl flex items-center justify-center gap-2.5 shadow-[0_10px_24px_rgba(26,58,122,0.22)] active:scale-[0.99] transition-all mt-2"
+              >
+                <span>
+                  {submitting
+                    ? t('Connexion...', 'جاري الدخول...', 'Signing in...')
+                    : adminSetupRequired
+                      ? t('Créer mon accès Admin', 'إنشاء حساب الإدارة', 'Set up Admin access')
+                      : t('Connexion Admin', 'دخول الإدارة', 'Admin Sign In')}
+                </span>
+                {isArabic ? <ArrowLeft className="w-5 h-5" /> : <ArrowRight className="w-5 h-5" />}
+              </button>
+
+              <div className="text-center pt-1">
+                <button
+                  type="button"
+                  onClick={openForgotModal}
+                  className="text-sm font-semibold text-[#1A3A7A] hover:text-[#0F2A4A] hover:underline cursor-pointer transition-colors"
+                >
+                  Mot de passe oublié ?
+                </button>
+              </div>
+
+              <p className="text-xs text-center text-[#64748B]">
+                {t(
+                  'Seul l’Admin gère les codes depuis Paramètres → Rôles & Permissions.',
+                  'الإدارة فقط تتحكم في الرموز من الإعدادات ← الأدوار والصلاحيات.',
+                  'Only the Admin manages codes from Settings → Roles & Permissions.'
+                )}
+              </p>
+            </form>
+          ) : (
+            <form onSubmit={handleEmployeeSubmit} className="space-y-4">
+              <div>
+                <label
+                  htmlFor="mx-employee-email"
+                  className="flex items-center gap-2 text-xs font-semibold text-[#1A3A7A] uppercase mb-2"
+                >
+                  <Mail className="w-4 h-4 text-[#FF7A00]" />
+                  {t('EMAIL EMPLOYÉ', 'بريد الموظف', 'EMPLOYEE EMAIL')}
+                </label>
+                <input
+                  id="mx-employee-email"
+                  type="email"
+                  autoComplete="email"
+                  value={employeeEmail}
+                  onChange={(e) => {
+                    setError('');
+                    setEmployeeEmail(e.target.value);
+                  }}
+                  placeholder="exemple@gmail.com"
+                  dir="ltr"
+                  className="w-full bg-[#FFFFFF] border-2 border-[#D6E2F0] focus:border-[#FF7A00] rounded-xl px-4 py-3.5 text-sm font-medium text-[#0F2A4A] placeholder:text-[#94A3B8] outline-none focus:ring-4 focus:ring-[#FF7A00]/15 transition-all"
+                />
+              </div>
+
+              <div>
+                <label
+                  htmlFor="mx-employee-code"
+                  className="flex items-center gap-2 text-xs font-semibold text-[#1A3A7A] uppercase mb-2"
+                >
+                  <KeyRound className="w-4 h-4 text-[#FF7A00]" />
+                  {t('CODE EMPLOYÉ', 'رمز الموظف', 'EMPLOYEE CODE')}
+                </label>
+                <input
+                  id="mx-employee-code"
+                  type="text"
+                  autoComplete="off"
+                  value={employeeCode}
+                  onChange={(e) => {
+                    setError('');
+                    setEmployeeCode(e.target.value);
+                  }}
+                  placeholder="EMP-001"
+                  dir="ltr"
+                  className="w-full bg-[#FFFFFF] border-2 border-[#1A3A7A] focus:border-[#FF7A00] rounded-xl px-4 py-3.5 text-sm font-bold text-[#0F2A4A] placeholder:text-[#94A3B8] placeholder:font-medium outline-none focus:ring-4 focus:ring-[#FF7A00]/15 transition-all"
+                />
+              </div>
+
+              {error && (
+                <p className="text-xs text-[#C2410C] font-semibold bg-[#FFF4E8] border border-[#FF7A00]/35 rounded-xl py-2.5 px-3.5">
+                  {error}
+                </p>
+              )}
+
+              <button
+                type="submit"
+                disabled={submitting}
+                className="w-full cursor-pointer disabled:opacity-60 bg-[#FF7A00] hover:bg-[#E86E00] text-white text-base font-bold py-4 rounded-xl flex items-center justify-center gap-2.5 shadow-[0_10px_24px_rgba(255,122,0,0.28)] active:scale-[0.99] transition-all"
+              >
+                <span>
+                  {submitting
+                    ? t('Vérification...', 'جاري التحقق...', 'Checking...')
+                    : t('Entrer (Employé)', 'دخول (موظف)', 'Sign In (Employee)')}
+                </span>
+                {isArabic ? <ArrowLeft className="w-5 h-5" /> : <ArrowRight className="w-5 h-5" />}
+              </button>
+
+              <div className="p-3.5 rounded-xl bg-[#F2F6FC] border border-[#D6E2F0] text-xs text-[#5A6B7A] leading-relaxed text-center">
+                {t(
+                  'Entrez votre Email ET votre Code employé (ex: EMP-001). Code oublié ? Demandez un nouveau code à l’Admin.',
+                  'أدخل بريدك الإلكتروني ورمز الموظف معًا (مثال: EMP-001). إذا نسيت الرمز، اطلب رمزًا جديدًا من الإدارة.',
+                  'Enter both your Email and Employee Code (e.g. EMP-001). Forgot your code? Ask the Admin for a new one.'
+                )}
+              </div>
+            </form>
           )}
         </div>
       </section>
+
+      {forgotOpen && (
+        <div
+          dir={isArabic ? 'rtl' : 'ltr'}
+          className="fixed inset-0 z-50 flex items-center justify-center bg-[#0F2A4A]/45 backdrop-blur-[2px] p-4"
+          onClick={closeForgotModal}
+        >
+          <div
+            className="w-full max-w-[440px] bg-white rounded-[20px] shadow-[0_24px_60px_rgba(15,42,74,0.28)] border border-[#E2EAF4] p-6 sm:p-7 space-y-5"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <h3 className="text-[18px] font-bold text-[#0F2A4A]">
+                  Mot de passe oublié ?
+                </h3>
+                <p className="text-xs text-[#64748B] mt-0.5">
+                  {forgotStep === 1 && 'Étape 1 / 3 — Email ou Téléphone'}
+                  {forgotStep === 2 && 'Étape 2 / 3 — Code de confirmation'}
+                  {forgotStep === 3 && 'Étape 3 / 3 — Nouveau mot de passe'}
+                  {forgotStep === 'done' && 'Terminé'}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={closeForgotModal}
+                aria-label="Fermer"
+                className="w-8 h-8 rounded-lg bg-[#F2F6FC] hover:bg-[#E2EAF4] text-[#0F2A4A] flex items-center justify-center cursor-pointer transition-colors"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            {forgotStep !== 'done' && (
+              <div className="grid grid-cols-3 gap-2">
+                {[
+                  { n: 1, label: '1. Envoi' },
+                  { n: 2, label: '2. Code' },
+                  { n: 3, label: '3. Nouveau' },
+                ].map((s) => (
+                  <div
+                    key={s.n}
+                    className={`rounded-lg py-1.5 text-center text-[11px] font-bold border ${
+                      forgotStep === s.n
+                        ? 'bg-[#1A3A7A] border-[#1A3A7A] text-white'
+                        : typeof forgotStep === 'number' && forgotStep > s.n
+                          ? 'bg-[#EEF2F7] border-[#1A3A7A]/30 text-[#1A3A7A]'
+                          : 'bg-[#F8FAFC] border-[#E2EAF4] text-[#94A3B8]'
+                    }`}
+                  >
+                    {s.label}
+                  </div>
+                ))}
+              </div>
+            )}
+
+            {forgotStep === 1 && (
+              <form onSubmit={handleForgotSend} className="space-y-4">
+                <div>
+                  <label
+                    htmlFor="mx-admin-forgot-target"
+                    className="block text-xs font-semibold text-[#1A3A7A] uppercase mb-2"
+                  >
+                    Email ou Téléphone
+                  </label>
+                  <input
+                    id="mx-admin-forgot-target"
+                    type="text"
+                    value={forgotTarget}
+                    onChange={(e) => {
+                      setForgotError('');
+                      setForgotTarget(e.target.value);
+                    }}
+                    placeholder="belhajsudd@gmail.com / 05 28 26 79 86"
+                    dir="ltr"
+                    className="w-full bg-white border-2 border-[#D6E2F0] focus:border-[#1A3A7A] rounded-xl px-4 py-3 text-sm font-medium text-[#0F2A4A] outline-none focus:ring-4 focus:ring-[#1A3A7A]/10 transition-all"
+                  />
+                </div>
+                {forgotError && (
+                  <p className="text-xs text-[#C2410C] font-semibold bg-[#FFF4E8] border border-[#FF7A00]/35 rounded-xl py-2 px-3">
+                    {forgotError}
+                  </p>
+                )}
+                <button
+                  type="submit"
+                  className="w-full bg-[#1A3A7A] hover:bg-[#0F2A4A] text-white text-sm font-bold py-3.5 rounded-xl cursor-pointer transition-colors"
+                >
+                  Envoyer
+                </button>
+              </form>
+            )}
+
+            {forgotStep === 2 && (
+              <form onSubmit={handleForgotVerify} className="space-y-4">
+                <div className="p-3.5 rounded-xl bg-[#F2F6FC] border border-[#D6E2F0] space-y-2.5">
+                  <p className="text-xs font-bold text-[#1A3A7A]">
+                    Code envoyé
+                  </p>
+                  <div className="p-3 rounded-xl bg-[#FFF4E8] border-2 border-[#FF7A00]/45 flex items-center justify-between gap-3">
+                    <div className="min-w-0">
+                      <p className="text-xs font-semibold text-[#9A3412]">
+                        Code de test :{' '}
+                        <span
+                          dir="ltr"
+                          className="text-base font-extrabold tracking-[0.2em] text-[#0F2A4A] select-all"
+                        >
+                          {forgotGeneratedCode}
+                        </span>{' '}
+                        - Copie-le pour tester
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={handleCopyTestCode}
+                      className="shrink-0 inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-white border border-[#FF7A00]/40 text-xs font-semibold text-[#0F2A4A] hover:bg-[#FFF8F1] cursor-pointer transition-colors"
+                    >
+                      {forgotCodeCopied ? (
+                        <>
+                          <Check className="w-3.5 h-3.5 text-[#16A34A]" />
+                          <span>Copié</span>
+                        </>
+                      ) : (
+                        <>
+                          <Copy className="w-3.5 h-3.5 text-[#FF7A00]" />
+                          <span>Copier</span>
+                        </>
+                      )}
+                    </button>
+                  </div>
+                  <p className="text-[11px] text-[#64748B] leading-snug">
+                    Mode démo local (aucun SMS/Email envoyé, mot de passe serveur non modifié).
+                  </p>
+                </div>
+                <div>
+                  <label
+                    htmlFor="mx-admin-forgot-code"
+                    className="block text-xs font-semibold text-[#1A3A7A] uppercase mb-2"
+                  >
+                    Code de confirmation reçu
+                  </label>
+                  <input
+                    id="mx-admin-forgot-code"
+                    type="text"
+                    inputMode="numeric"
+                    maxLength={6}
+                    value={forgotCode}
+                    onChange={(e) => {
+                      setForgotError('');
+                      setForgotCode(e.target.value.replace(/\D/g, '').slice(0, 6));
+                    }}
+                    placeholder="000000"
+                    dir="ltr"
+                    className="w-full bg-white border-2 border-[#D6E2F0] focus:border-[#1A3A7A] rounded-xl px-4 py-3 text-center text-lg font-bold tracking-[0.25em] text-[#0F2A4A] outline-none focus:ring-4 focus:ring-[#1A3A7A]/10 transition-all"
+                  />
+                </div>
+                {forgotError && (
+                  <p className="text-xs text-[#C2410C] font-semibold bg-[#FFF4E8] border border-[#FF7A00]/35 rounded-xl py-2 px-3">
+                    {forgotError}
+                  </p>
+                )}
+                <div className="flex gap-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setForgotError('');
+                      setForgotStep(1);
+                    }}
+                    className="w-1/3 border border-[#D6E2F0] text-[#5A6B7A] hover:bg-[#F2F6FC] text-sm font-semibold py-3 rounded-xl cursor-pointer transition-colors"
+                  >
+                    Retour
+                  </button>
+                  <button
+                    type="submit"
+                    className="flex-1 bg-[#1A3A7A] hover:bg-[#0F2A4A] text-white text-sm font-bold py-3 rounded-xl cursor-pointer transition-colors"
+                  >
+                    Vérifier
+                  </button>
+                </div>
+              </form>
+            )}
+
+            {forgotStep === 3 && (
+              <form onSubmit={handleForgotChange} className="space-y-4">
+                <div>
+                  <label
+                    htmlFor="mx-admin-forgot-new"
+                    className="block text-xs font-semibold text-[#1A3A7A] uppercase mb-2"
+                  >
+                    Nouveau mot de passe
+                  </label>
+                  <input
+                    id="mx-admin-forgot-new"
+                    type="password"
+                    autoComplete="new-password"
+                    value={forgotNewPassword}
+                    onChange={(e) => {
+                      setForgotError('');
+                      setForgotNewPassword(e.target.value);
+                    }}
+                    placeholder="••••••••"
+                    dir="ltr"
+                    className="w-full bg-white border-2 border-[#D6E2F0] focus:border-[#1A3A7A] rounded-xl px-4 py-3 text-sm font-medium text-[#0F2A4A] outline-none focus:ring-4 focus:ring-[#1A3A7A]/10 transition-all"
+                  />
+                </div>
+                <div>
+                  <label
+                    htmlFor="mx-admin-forgot-confirm"
+                    className="block text-xs font-semibold text-[#1A3A7A] uppercase mb-2"
+                  >
+                    Confirmer le nouveau mot de passe
+                  </label>
+                  <input
+                    id="mx-admin-forgot-confirm"
+                    type="password"
+                    autoComplete="new-password"
+                    value={forgotConfirmPassword}
+                    onChange={(e) => {
+                      setForgotError('');
+                      setForgotConfirmPassword(e.target.value);
+                    }}
+                    placeholder="••••••••"
+                    dir="ltr"
+                    className="w-full bg-white border-2 border-[#D6E2F0] focus:border-[#1A3A7A] rounded-xl px-4 py-3 text-sm font-medium text-[#0F2A4A] outline-none focus:ring-4 focus:ring-[#1A3A7A]/10 transition-all"
+                  />
+                </div>
+                {forgotError && (
+                  <p className="text-xs text-[#C2410C] font-semibold bg-[#FFF4E8] border border-[#FF7A00]/35 rounded-xl py-2 px-3">
+                    {forgotError}
+                  </p>
+                )}
+                <button
+                  type="submit"
+                  className="w-full bg-[#1A3A7A] hover:bg-[#0F2A4A] text-white text-sm font-bold py-3.5 rounded-xl cursor-pointer transition-colors"
+                >
+                  Changer
+                </button>
+              </form>
+            )}
+
+            {forgotStep === 'done' && (
+              <div className="space-y-4">
+                <div className="p-3.5 rounded-xl bg-[#F2F6FC] border border-[#D6E2F0] text-xs text-[#0F2A4A] leading-relaxed">
+                  Le mot de passe serveur n’a pas été modifié car aucune vérification Email/SMS n’est connectée. Pour changer le vrai mot de passe Admin en toute sécurité, connectez-vous puis allez dans <strong>Paramètres → Rôles &amp; Permissions</strong> (ou modifiez <code>ADMIN_PASSWORD</code> dans les Secrets).
+                </div>
+                <button
+                  type="button"
+                  onClick={closeForgotModal}
+                  className="w-full bg-[#1A3A7A] hover:bg-[#0F2A4A] text-white text-sm font-bold py-3.5 rounded-xl cursor-pointer transition-colors"
+                >
+                  Fermer
+                </button>
+              </div>
+            )}
+          </div>
+        </div>
+      )}
     </div>
   );
 };

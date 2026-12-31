@@ -14,11 +14,6 @@ const DEFAULT_ADMIN_PHONE = '05 28 26 79 86';
 const DATA_DIR = path.resolve(__dirname, 'data');
 const STORE_FILE = path.join(DATA_DIR, 'erp-store.json');
 const SESSION_TTL_MS = 24 * 60 * 60 * 1000;
-const RESET_OTP_TTL_MS = 10 * 60 * 1000;
-const RESET_TOKEN_TTL_MS = 5 * 60 * 1000;
-const RESET_MAX_ATTEMPTS = 5;
-const RESET_RATE_WINDOW_MS = 5 * 60 * 1000;
-const RESET_RATE_MAX = 15;
 
 export interface EmployeeAccessRecord {
   id: string;
@@ -44,6 +39,7 @@ interface AdminAuthRecord {
   salt?: string;
   passwordHash?: string;
   configuredAt?: string;
+  resetOverride?: boolean;
 }
 
 interface ServerStore {
@@ -407,110 +403,12 @@ const revokeEmployeeSessions = (employeeId: string) => {
   }
 };
 
-const revokeAdminSessions = () => {
+const revokeAdminSessions = (exceptToken?: string) => {
   for (const [token, s] of sessions.entries()) {
-    if (s.isAdmin) {
+    if (s.isAdmin && token !== exceptToken) {
       sessions.delete(token);
     }
   }
-};
-
-interface ResetChallenge {
-  resetId: string;
-  accountType: 'admin' | 'employee';
-  employeeId?: string;
-  accountLabel: string;
-  channel: 'email' | 'phone';
-  salt: string;
-  otpHashHex: string;
-  attempts: number;
-  expiresAt: number;
-}
-
-interface ResetVerifiedToken {
-  token: string;
-  accountType: 'admin' | 'employee';
-  employeeId?: string;
-  accountLabel: string;
-  expiresAt: number;
-}
-
-const resetChallenges = new Map<string, ResetChallenge>();
-const resetTokens = new Map<string, ResetVerifiedToken>();
-const resetRateLimits = new Map<string, { count: number; resetAt: number }>();
-
-const isResetDemoMode = (): boolean => process.env.RESET_DEMO_MODE !== 'false';
-
-const sha256SaltedHex = (salt: string, value: string): string =>
-  crypto.createHash('sha256').update(`${salt}:${value}`, 'utf8').digest('hex');
-
-const verifySaltedSha256 = (value: string, salt: string, storedHashHex: string): boolean => {
-  try {
-    const computed = Buffer.from(sha256SaltedHex(salt, value), 'hex');
-    const stored = Buffer.from(storedHashHex, 'hex');
-    if (computed.length !== stored.length) return false;
-    return crypto.timingSafeEqual(computed, stored);
-  } catch {
-    return false;
-  }
-};
-
-const normalizePhoneDigits = (value: string): string => value.replace(/\D/g, '');
-
-const phonesMatch = (rawInput: string, rawStored?: string): boolean => {
-  if (!rawStored) return false;
-  const a = normalizePhoneDigits(rawInput);
-  const b = normalizePhoneDigits(rawStored);
-  if (a.length < 8 || b.length < 8) return false;
-  if (a === b) return true;
-  if (a.length >= 9 && b.length >= 9) {
-    return a.slice(-9) === b.slice(-9);
-  }
-  return false;
-};
-
-const getAdminPhones = (): string[] => {
-  const phones = [DEFAULT_ADMIN_PHONE];
-  if (serverStore.ownerAccess?.phone && serverStore.ownerAccess.phone.trim().length >= 8) {
-    phones.push(serverStore.ownerAccess.phone.trim());
-  }
-  const settings = serverStore.sharedState.settings;
-  if (settings && typeof settings === 'object' && !Array.isArray(settings)) {
-    const s = settings as Record<string, unknown>;
-    for (const key of ['phone', 'companyPhone', 'tel', 'whatsapp']) {
-      const val = s[key];
-      if (typeof val === 'string' && val.trim().length >= 8) {
-        phones.push(val.trim());
-      }
-    }
-  }
-  return phones;
-};
-
-const cleanupExpiredResets = () => {
-  const now = Date.now();
-  for (const [id, c] of resetChallenges.entries()) {
-    if (c.expiresAt < now) resetChallenges.delete(id);
-  }
-  for (const [tok, t] of resetTokens.entries()) {
-    if (t.expiresAt < now) resetTokens.delete(tok);
-  }
-  for (const [key, r] of resetRateLimits.entries()) {
-    if (r.resetAt < now) resetRateLimits.delete(key);
-  }
-};
-
-const checkResetRateLimit = (clientKey: string): boolean => {
-  cleanupExpiredResets();
-  const now = Date.now();
-  const existing = resetRateLimits.get(clientKey);
-  if (!existing || existing.resetAt < now) {
-    resetRateLimits.set(clientKey, { count: 1, resetAt: now + RESET_RATE_WINDOW_MS });
-    return true;
-  }
-  if (existing.count >= RESET_RATE_MAX) return false;
-  existing.count += 1;
-  return true;
 };
 
 const extractBearerToken = (req: Request): string | null => {
@@ -605,9 +503,9 @@ app.get('/api/health', (_req, res) => {
 
 app.get('/api/auth/status', (_req, res) => {
   res.json({
-    adminEmail: ADMIN_EMAIL,
+    adminEmail: serverStore.ownerAccess?.email || ADMIN_EMAIL,
     adminSetupRequired: isAdminSetupRequired(),
-    envPasswordConfigured: getEnvAdminPassword().length > 0,
+    envPasswordConfigured: getEnvAdminPassword().length > 0 && !serverStore.adminAuth.resetOverride,
   });
 });
 
@@ -688,14 +586,18 @@ app.post('/api/auth/admin/login', (req, res) => {
     return;
   }
 
-  if (email.trim().toLowerCase() !== ADMIN_EMAIL) {
+  const cleanEmail = email.trim().toLowerCase();
+  const ownerEmail = (serverStore.ownerAccess?.email || ADMIN_EMAIL).trim().toLowerCase();
+  if (cleanEmail !== ADMIN_EMAIL && cleanEmail !== ownerEmail) {
     res.status(401).json({ error: 'Email ou mot de passe Admin incorrect.' });
     return;
   }
 
   const envPassword = getEnvAdminPassword();
   let ok = false;
-  if (envPassword.length > 0) {
+  if (serverStore.adminAuth.resetOverride && serverStore.adminAuth.salt && serverStore.adminAuth.passwordHash) {
+    ok = verifyScryptPassword(password, serverStore.adminAuth.salt, serverStore.adminAuth.passwordHash);
+  } else if (envPassword.length > 0) {
     ok = verifyPlainSecret(password, envPassword);
   } else if (serverStore.adminAuth.salt && serverStore.adminAuth.passwordHash) {
     ok = verifyScryptPassword(password, serverStore.adminAuth.salt, serverStore.adminAuth.passwordHash);
@@ -808,300 +710,6 @@ app.post('/api/auth/logout', (req, res) => {
   res.json({ ok: true });
 });
 
-// ---------------- PASSWORD / CODE RESET (3-STEP FLOW, ADMIN + EMPLOYEE) ----------------
-
-app.post('/api/auth/reset/request', (req, res) => {
-  const clientKey = req.ip || 'unknown';
-  if (!checkResetRateLimit(clientKey)) {
-    res.status(429).json({
-      error: 'Trop de demandes. Veuillez réessayer dans quelques minutes.',
-    });
-    return;
-  }
-
-  const { identifier, mode } = req.body as {
-    identifier?: unknown;
-    mode?: unknown;
-  };
-
-  if (typeof identifier !== 'string' || identifier.trim().length < 4 || identifier.trim().length > 120) {
-    res.status(400).json({ error: 'Entrez votre Email ou votre numéro de téléphone.' });
-    return;
-  }
-
-  const raw = identifier.trim();
-  const isEmailInput = raw.includes('@');
-  const cleanLower = raw.toLowerCase();
-  const ownerEmail = (serverStore.ownerAccess?.email || ADMIN_EMAIL).trim().toLowerCase();
-  const adminMatched = isEmailInput
-    ? cleanLower === ADMIN_EMAIL || cleanLower === ownerEmail
-    : getAdminPhones().some((p) => phonesMatch(raw, p));
-
-  const matchedEmployee = serverStore.employees.find((emp) => {
-    if (isEmailInput) {
-      return typeof emp.email === 'string' && emp.email.trim().toLowerCase() === cleanLower;
-    }
-    return phonesMatch(raw, emp.phone);
-  });
-
-  let accountType: 'admin' | 'employee' | null = null;
-  let employeeId: string | undefined;
-  let accountLabel = '';
-
-  const preferredMode = mode === 'admin' || mode === 'employee' ? mode : null;
-  if (preferredMode === 'admin' && adminMatched) {
-    accountType = 'admin';
-    accountLabel = 'Admin STE BELHAJ SUD';
-  } else if (preferredMode === 'employee' && matchedEmployee) {
-    accountType = 'employee';
-    employeeId = matchedEmployee.id;
-    accountLabel = matchedEmployee.name;
-  } else if (adminMatched) {
-    accountType = 'admin';
-    accountLabel = 'Admin STE BELHAJ SUD';
-  } else if (matchedEmployee) {
-    accountType = 'employee';
-    employeeId = matchedEmployee.id;
-    accountLabel = matchedEmployee.name;
-  }
-
-  if (!accountType) {
-    res.status(404).json({
-      error: 'Aucun compte Admin ou Employé trouvé avec cet Email ou ce numéro de téléphone.',
-    });
-    return;
-  }
-
-  if (accountType === 'admin' && getEnvAdminPassword().length > 0) {
-    res.status(409).json({
-      error:
-        'Le mot de passe Admin est protégé par le secret serveur ADMIN_PASSWORD. En mode DÉMO (code affiché à l’écran), il ne peut pas être remplacé pour des raisons de sécurité. Modifiez ADMIN_PASSWORD dans Paramètres → Secrets.',
-    });
-    return;
-  }
-
-  const otpCode = String(crypto.randomInt(100000, 1000000));
-  const salt = crypto.randomBytes(16).toString('hex');
-  const resetId = crypto.randomBytes(24).toString('hex');
-  const channel: 'email' | 'phone' = isEmailInput ? 'email' : 'phone';
-
-  resetChallenges.set(resetId, {
-    resetId,
-    accountType,
-    employeeId,
-    accountLabel,
-    channel,
-    salt,
-    otpHashHex: sha256SaltedHex(salt, otpCode),
-    attempts: 0,
-    expiresAt: Date.now() + RESET_OTP_TTL_MS,
-  });
-
-  appendServerSecurityLog(
-    accountLabel,
-    accountType === 'admin' ? 'owner' : matchedEmployee?.role || 'commercial',
-    'Demande réinitialisation',
-    `Code de confirmation généré via ${channel === 'email' ? 'Email' : 'Téléphone'}`
-  );
-  serverStore.version += 1;
-  saveStore(serverStore);
-
-  const demoMode = isResetDemoMode();
-  res.json({
-    ok: true,
-    resetId,
-    accountType,
-    accountLabel,
-    channel,
-    demoMode,
-    ...(demoMode ? { demoCode: otpCode } : {}),
-    message: 'Un code de confirmation a été envoyé à ton Email / Téléphone',
-  });
-});
-
-app.post('/api/auth/reset/verify', (req, res) => {
-  cleanupExpiredResets();
-  const { resetId, code } = req.body as {
-    resetId?: unknown;
-    code?: unknown;
-  };
-
-  if (typeof resetId !== 'string' || typeof code !== 'string') {
-    res.status(400).json({ error: 'Code de confirmation requis.' });
-    return;
-  }
-
-  const cleanCode = code.trim();
-  if (!/^\d{6}$/.test(cleanCode)) {
-    res.status(400).json({ error: 'Le code de confirmation doit contenir 6 chiffres.' });
-    return;
-  }
-
-  const challenge = resetChallenges.get(resetId);
-  if (!challenge || challenge.expiresAt < Date.now()) {
-    if (challenge) resetChallenges.delete(resetId);
-    res.status(400).json({ error: 'Demande expirée. Veuillez recommencer.' });
-    return;
-  }
-
-  if (challenge.attempts >= RESET_MAX_ATTEMPTS) {
-    resetChallenges.delete(resetId);
-    res.status(429).json({ error: 'Trop de tentatives. Demandez un nouveau code.' });
-    return;
-  }
-
-  const valid = verifySaltedSha256(cleanCode, challenge.salt, challenge.otpHashHex);
-  if (!valid) {
-    challenge.attempts += 1;
-    if (challenge.attempts >= RESET_MAX_ATTEMPTS) {
-      resetChallenges.delete(resetId);
-      res.status(429).json({ error: 'Trop de tentatives. Demandez un nouveau code.' });
-      return;
-    }
-    res.status(401).json({ error: 'Code de confirmation incorrect.' });
-    return;
-  }
-
-  resetChallenges.delete(resetId);
-  const token = crypto.randomBytes(32).toString('hex');
-  resetTokens.set(token, {
-    token,
-    accountType: challenge.accountType,
-    employeeId: challenge.employeeId,
-    accountLabel: challenge.accountLabel,
-    expiresAt: Date.now() + RESET_TOKEN_TTL_MS,
-  });
-
-  res.json({
-    ok: true,
-    resetToken: token,
-    accountType: challenge.accountType,
-    accountLabel: challenge.accountLabel,
-  });
-});
-
-app.post('/api/auth/reset/confirm', (req, res) => {
-  cleanupExpiredResets();
-  const { resetToken, newCode, confirmNewCode } = req.body as {
-    resetToken?: unknown;
-    newCode?: unknown;
-    confirmNewCode?: unknown;
-  };
-
-  if (typeof resetToken !== 'string' || typeof newCode !== 'string' || typeof confirmNewCode !== 'string') {
-    res.status(400).json({ error: 'Tous les champs sont requis.' });
-    return;
-  }
-
-  if (newCode !== confirmNewCode) {
-    res.status(400).json({ error: 'Les codes ne correspondent pas' });
-    return;
-  }
-
-  const entry = resetTokens.get(resetToken);
-  if (!entry || entry.expiresAt < Date.now()) {
-    if (entry) resetTokens.delete(resetToken);
-    res.status(400).json({ error: 'Session de réinitialisation expirée. Veuillez recommencer.' });
-    return;
-  }
-
-  if (entry.accountType === 'admin') {
-    if (getEnvAdminPassword().length > 0) {
-      resetTokens.delete(resetToken);
-      res.status(409).json({
-        error: 'Le mot de passe Admin est géré par la variable serveur ADMIN_PASSWORD.',
-      });
-      return;
-    }
-    if (newCode.length < 6 || newCode.length > 128) {
-      res.status(400).json({ error: 'Le nouveau mot de passe Admin doit contenir au moins 6 caractères.' });
-      return;
-    }
-
-    const { salt, hash } = hashPassword(newCode);
-    serverStore.adminAuth = {
-      email: ADMIN_EMAIL,
-      salt,
-      passwordHash: hash,
-      configuredAt: new Date().toISOString(),
-    };
-    revokeAdminSessions();
-    resetTokens.delete(resetToken);
-
-    appendServerSecurityLog(
-      'Admin STE BELHAJ SUD',
-      'owner',
-      'Changement mot de passe Admin',
-      'Mot de passe Admin modifié via vérification Email/Téléphone.'
-    );
-    serverStore.version += 1;
-    saveStore(serverStore);
-
-    res.json({
-      ok: true,
-      accountType: 'admin',
-      message: 'Ton code a été changé avec succès, connecte-toi avec le nouveau code',
-    });
-    return;
-  }
-
-  // Employee code reset
-  const empIdx = serverStore.employees.findIndex((e) => e.id === entry.employeeId);
-  if (empIdx === -1) {
-    resetTokens.delete(resetToken);
-    res.status(404).json({ error: 'Compte employé introuvable ou supprimé.' });
-    return;
-  }
-
-  const cleanCode = newCode.trim().toUpperCase();
-  if (cleanCode.length < 2 || cleanCode.length > 32) {
-    res.status(400).json({ error: 'Le nouveau code doit contenir entre 2 et 32 caractères.' });
-    return;
-  }
-
-  const duplicate =
-    serverStore.employees.some(
-      (e) => e.id !== entry.employeeId && e.code.trim().toUpperCase() === cleanCode
-    ) || serverStore.ownerAccess.pin.trim().toUpperCase() === cleanCode;
-  if (duplicate) {
-    res.status(409).json({ error: `Le code ${cleanCode} est déjà utilisé.` });
-    return;
-  }
-
-  const empMatch = cleanCode.match(/^EMP-(\d+)$/i);
-  if (empMatch) {
-    const num = Number(empMatch[1]);
-    if (Number.isFinite(num) && num >= serverStore.nextEmployeeSeq) {
-      serverStore.nextEmployeeSeq = num + 1;
-    }
-  }
-
-  const target = serverStore.employees[empIdx];
-  const updated: EmployeeAccessRecord = {
-    ...target,
-    code: cleanCode,
-  };
-  serverStore.employees = serverStore.employees.map((e) => (e.id === target.id ? updated : e));
-  revokeEmployeeSessions(target.id);
-  resetTokens.delete(resetToken);
-
-  appendServerSecurityLog(
-    `${updated.name} (${updated.code})`,
-    updated.role,
-    'Changement code Employé',
-    'Code modifié par l’employé via vérification Email/Téléphone.'
-  );
-  serverStore.version += 1;
-  saveStore(serverStore);
-
-  res.json({
-    ok: true,
-    accountType: 'employee',
-    updatedCode: updated.code,
-    message: 'Ton code a été changé avec succès, connecte-toi avec le nouveau code',
-  });
-});
-
 // ---------------- EMPLOYEE ACCESS MANAGEMENT (ADMIN ONLY) ----------------
 
 app.get('/api/employees', requireAdmin, (_req, res) => {
@@ -1113,12 +721,13 @@ app.get('/api/employees', requireAdmin, (_req, res) => {
 });
 
 app.put('/api/owner-access', requireAdmin, (req: AuthedRequest, res) => {
-  const { name, email, pin, phone, roleLabel } = req.body as {
+  const { name, email, pin, phone, roleLabel, newPassword } = req.body as {
     name?: unknown;
     email?: unknown;
     pin?: unknown;
     phone?: unknown;
     roleLabel?: unknown;
+    newPassword?: unknown;
   };
 
   if (typeof name !== 'string' || name.trim().length < 2 || name.trim().length > 100) {
@@ -1151,6 +760,26 @@ app.put('/api/owner-access', requireAdmin, (req: AuthedRequest, res) => {
     return;
   }
 
+  let passwordChanged = false;
+  if (typeof newPassword === 'string' && newPassword.length > 0) {
+    if (newPassword.length < 6 || newPassword.length > 128) {
+      res.status(400).json({
+        error: 'Le nouveau mot de passe Admin doit contenir au moins 6 caractères.',
+      });
+      return;
+    }
+    const { salt, hash } = hashPassword(newPassword);
+    serverStore.adminAuth = {
+      email: cleanEmail,
+      salt,
+      passwordHash: hash,
+      configuredAt: new Date().toISOString(),
+      resetOverride: true,
+    };
+    revokeAdminSessions(req.session?.token);
+    passwordChanged = true;
+  }
+
   serverStore.ownerAccess = {
     name: name.trim(),
     email: cleanEmail,
@@ -1169,13 +798,16 @@ app.put('/api/owner-access', requireAdmin, (req: AuthedRequest, res) => {
     req.session?.name || 'Admin',
     'owner',
     'Modification Rôle Propriétaire',
-    `${serverStore.ownerAccess.name} — ${serverStore.ownerAccess.email} (Code mis à jour)`
+    passwordChanged
+      ? `${serverStore.ownerAccess.name} — ${serverStore.ownerAccess.email} (Email, PIN et mot de passe Admin mis à jour)`
+      : `${serverStore.ownerAccess.name} — ${serverStore.ownerAccess.email} (Code mis à jour)`
   );
   serverStore.version += 1;
   saveStore(serverStore);
 
   res.json({
     ok: true,
+    passwordChanged,
     ownerAccess: serverStore.ownerAccess,
     employees: serverStore.employees,
     version: serverStore.version,

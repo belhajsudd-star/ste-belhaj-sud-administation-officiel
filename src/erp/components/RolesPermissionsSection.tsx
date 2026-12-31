@@ -41,10 +41,8 @@ export const RolesPermissionsSection: React.FC = () => {
     employeeCodes,
     createEmployeeAccess,
     updateEmployeeAccess,
-    requestPasswordReset,
     addSecurityLog,
     showToast,
-    envPasswordConfigured,
     language,
     t,
   } = useApp();
@@ -66,8 +64,6 @@ export const RolesPermissionsSection: React.FC = () => {
   const [roleDescDraft, setRoleDescDraft] = useState('');
   const [roleError, setRoleError] = useState('');
   const [roleSaving, setRoleSaving] = useState(false);
-  const [resetSending, setResetSending] = useState(false);
-  const [resetFeedback, setResetFeedback] = useState<{ message: string; demoCode?: string } | null>(null);
 
   // Assign user modal state
   const [assignModalOpen, setAssignModalOpen] = useState(false);
@@ -253,7 +249,6 @@ export const RolesPermissionsSection: React.FC = () => {
     setRoleConfirmPinDraft('');
     setRoleDescDraft('');
     setRoleError('');
-    setResetFeedback(null);
     setRoleModalOpen(true);
   };
 
@@ -281,48 +276,7 @@ export const RolesPermissionsSection: React.FC = () => {
     setRoleConfirmPinDraft('');
     setRoleDescDraft(role.description);
     setRoleError('');
-    setResetFeedback(null);
     setRoleModalOpen(true);
-  };
-
-  const handleSendResetCodeFromModal = async () => {
-    if (!editingRole) return;
-    setRoleError('');
-    setResetFeedback(null);
-    const targetEmail = roleEmailDraft.trim();
-    const targetPhone = editingRole.isOwner ? ownerAccess?.phone || '' : '';
-    const identifier = targetEmail || targetPhone;
-    if (!identifier) {
-      setRoleError(
-        t(
-          'Ajoutez d’abord l’email de l’employé pour envoyer le code de réinitialisation.',
-          'أضف بريد الموظف أولاً لإرسال رمز إعادة التعيين.',
-          'Add the employee email first to send a reset code.'
-        )
-      );
-      return;
-    }
-    setResetSending(true);
-    const res = await requestPasswordReset(identifier, editingRole.isOwner ? 'admin' : 'employee');
-    setResetSending(false);
-    if (!res.ok) {
-      setRoleError(res.error || 'Impossible d’envoyer le code de confirmation.');
-      return;
-    }
-    setResetFeedback({
-      message:
-        res.message ||
-        `Un code de confirmation a été envoyé à ${identifier}`,
-      demoCode: res.demoMode && res.demoCode ? res.demoCode : undefined,
-    });
-    showToast(
-      t(
-        'Code de confirmation envoyé à l’email',
-        'تم إرسال رمز التأكيد إلى البريد الإلكتروني',
-        'Confirmation code sent to email'
-      ),
-      'success'
-    );
   };
 
   const saveRoleModal = async (e: React.FormEvent) => {
@@ -358,11 +312,14 @@ export const RolesPermissionsSection: React.FC = () => {
 
     if (editingRole) {
       if (editingRole.isOwner) {
+        const ownerNewPassword =
+          wantsNewPin && roleNewPinDraft.length >= 6 ? roleNewPinDraft : undefined;
         const res = await updateOwnerAccess({
           name: cleanEmpName,
           email: cleanEmail || ownerAccess?.email || 'belhajsudd@gmail.com',
           pin: finalCodeRaw,
           roleLabel: cleanRoleName,
+          ...(ownerNewPassword ? { newPassword: ownerNewPassword } : {}),
         });
         if (!res.ok) {
           setRoleSaving(false);
@@ -484,7 +441,6 @@ export const RolesPermissionsSection: React.FC = () => {
     setEditingRole(null);
     setEditingEmployeeId(null);
     setRoleError('');
-    setResetFeedback(null);
   };
 
   const deleteCustomRole = (role: UnifiedRoleDef) => {
@@ -979,83 +935,51 @@ export const RolesPermissionsSection: React.FC = () => {
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 p-3 rounded-[10px] bg-[#F2F6FC] border border-[#D6E2F0]">
               <label className="block space-y-1">
                 <span className="text-[12px] font-semibold text-[#475569]">
-                  {t('Nouveau Code PIN', 'رمز PIN الجديد', 'New PIN Code')}
+                  {editingRole?.isOwner
+                    ? t('Nouveau Code PIN / Mot de passe Admin', 'رمز أو كلمة مرور الإدارة الجديدة', 'New Admin PIN / Password')
+                    : t('Nouveau Code PIN', 'رمز PIN الجديد', 'New PIN Code')}
                 </span>
                 <input
                   dir="ltr"
                   value={roleNewPinDraft}
                   onChange={(e) => {
-                    setRoleNewPinDraft(e.target.value.toUpperCase());
+                    setRoleNewPinDraft(
+                      editingRole?.isOwner ? e.target.value : e.target.value.toUpperCase()
+                    );
                     setRoleError('');
                   }}
-                  placeholder={t('Ex : 9999', 'مثال: 9999', 'e.g. 9999')}
+                  placeholder={editingRole?.isOwner ? t('6+ caractères pour changer le mot de passe', '6+ أحرف لتغيير كلمة المرور', '6+ chars to update password') : t('Ex : 9999', 'مثال: 9999', 'e.g. 9999')}
                   className="w-full h-9 px-3 rounded-[8px] border border-[#E2EAF4] bg-white text-[14px] font-bold tabular-nums text-[#0F2A4A] focus:outline-none focus:border-[#FF7A00]"
                 />
               </label>
 
               <label className="block space-y-1">
                 <span className="text-[12px] font-semibold text-[#475569]">
-                  {t('Confirmer Nouveau Code PIN', 'تأكيد رمز PIN الجديد', 'Confirm New PIN Code')}
+                  {editingRole?.isOwner
+                    ? t('Confirmer Nouveau Code / Mot de passe', 'تأكيد الرمز / كلمة المرور الجديدة', 'Confirm New Code / Password')
+                    : t('Confirmer Nouveau Code PIN', 'تأكيد رمز PIN الجديد', 'Confirm New PIN Code')}
                 </span>
                 <input
                   dir="ltr"
                   value={roleConfirmPinDraft}
                   onChange={(e) => {
-                    setRoleConfirmPinDraft(e.target.value.toUpperCase());
+                    setRoleConfirmPinDraft(
+                      editingRole?.isOwner ? e.target.value : e.target.value.toUpperCase()
+                    );
                     setRoleError('');
                   }}
-                  placeholder={t('Ex : 9999', 'مثال: 9999', 'e.g. 9999')}
+                  placeholder={editingRole?.isOwner ? t('Répéter le nouveau mot de passe', 'أعد كتابة كلمة المرور الجديدة', 'Repeat new password') : t('Ex : 9999', 'مثال: 9999', 'e.g. 9999')}
                   className="w-full h-9 px-3 rounded-[8px] border border-[#E2EAF4] bg-white text-[14px] font-bold tabular-nums text-[#0F2A4A] focus:outline-none focus:border-[#FF7A00]"
                 />
               </label>
             </div>
 
-            {editingRole?.isOwner && envPasswordConfigured && (
-              <div className="px-3 py-2 rounded-[8px] bg-[#F2F6FC] border border-[#D6E2F0] text-[#5A6B7A] text-[11px] leading-relaxed">
+            {editingRole?.isOwner && (
+              <div className="px-3 py-2 rounded-[8px] bg-[#FFF4E8] border border-[#FF7A00]/35 text-[#9A3412] text-[11px] leading-relaxed">
                 {t(
-                  'Note sécurité : la connexion Admin utilise la variable serveur ADMIN_PASSWORD (Paramètres → Secrets). Le PIN affiché ici synchronise les infos du rôle Propriétaire.',
-                  'ملاحظة أمان: دخول الإدارة يستخدم متغير السيرفر ADMIN_PASSWORD.',
-                  'Security note: Admin sign-in uses the ADMIN_PASSWORD server secret.'
-                )}
-              </div>
-            )}
-
-            {editingRole && (
-              <div className="p-3 rounded-[10px] bg-[#FFF4E8] border border-[#FF7A00]/35 space-y-2">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <span className="text-[12px] font-semibold text-[#0F2A4A]">
-                    {t(
-                      'Permettre à l’employé de changer son code seul :',
-                      'إتاحة تغيير الرمز للموظف بنفسه:',
-                      'Let employee reset their own code:'
-                    )}
-                  </span>
-                  <button
-                    type="button"
-                    disabled={resetSending}
-                    onClick={handleSendResetCodeFromModal}
-                    className="h-8 px-3 rounded-[8px] bg-[#1A3A7A] hover:bg-[#0F2A4A] disabled:opacity-60 text-white text-[12px] font-semibold inline-flex items-center gap-1.5 cursor-pointer transition-colors"
-                  >
-                    <RotateCcw className="w-3.5 h-3.5" />
-                    <span>
-                      {resetSending
-                        ? t('Envoi...', 'جاري الإرسال...', 'Sending...')
-                        : t('Réinitialiser le code', 'إعادة تعيين الرمز', 'Reset code')}
-                    </span>
-                  </button>
-                </div>
-                {resetFeedback && (
-                  <div className="text-[12px] text-[#0F2A4A] bg-white rounded-[8px] border border-[#FF7A00]/30 p-2.5 space-y-1">
-                    <p className="font-semibold text-[#1A3A7A]">{resetFeedback.message}</p>
-                    {resetFeedback.demoCode && (
-                      <p className="text-[12px] text-[#C2410C] font-bold">
-                        {t('Mode DÉMO — Code de confirmation :', 'وضع التجربة — رمز التأكيد:', 'DEMO Mode — Confirmation code:')}{' '}
-                        <span className="tracking-[0.2em] text-[#0F2A4A] select-all" dir="ltr">
-                          {resetFeedback.demoCode}
-                        </span>
-                      </p>
-                    )}
-                  </div>
+                  'Seul l’Admin peut changer ce code : saisissez 6 caractères ou plus dans « Nouveau Code PIN / Mot de passe Admin » pour remplacer immédiatement votre mot de passe de connexion (sans email de confirmation).',
+                  'الإدارة فقط تغيّر هذا الرمز: أدخل 6 أحرف أو أكثر لتغيير كلمة مرور الدخول فورًا دون إرسال بريد.',
+                  'Admin-only: enter 6+ characters to immediately replace your Admin login password with no email confirmation.'
                 )}
               </div>
             )}

@@ -154,41 +154,6 @@ interface AppContextValue {
   setupAdmin: (email: string, password: string, confirmPassword: string) => Promise<{ ok: boolean; error?: string }>;
   loginAsAdmin: (email: string, password: string) => Promise<{ ok: boolean; error?: string }>;
   loginAsEmployee: (email: string, code: string) => Promise<{ ok: boolean; error?: string }>;
-  requestPasswordReset: (
-    identifier: string,
-    mode?: 'admin' | 'employee'
-  ) => Promise<{
-    ok: boolean;
-    error?: string;
-    resetId?: string;
-    accountType?: 'admin' | 'employee';
-    accountLabel?: string;
-    channel?: 'email' | 'phone';
-    demoMode?: boolean;
-    demoCode?: string;
-    message?: string;
-  }>;
-  verifyPasswordResetCode: (
-    resetId: string,
-    code: string
-  ) => Promise<{
-    ok: boolean;
-    error?: string;
-    resetToken?: string;
-    accountType?: 'admin' | 'employee';
-    accountLabel?: string;
-  }>;
-  confirmPasswordReset: (
-    resetToken: string,
-    newCode: string,
-    confirmNewCode: string
-  ) => Promise<{
-    ok: boolean;
-    error?: string;
-    accountType?: 'admin' | 'employee';
-    updatedCode?: string;
-    message?: string;
-  }>;
   ownerAccess: OwnerAccess | null;
   updateOwnerAccess: (payload: {
     name: string;
@@ -196,6 +161,7 @@ interface AppContextValue {
     pin: string;
     phone?: string;
     roleLabel?: string;
+    newPassword?: string;
   }) => Promise<{ ok: boolean; ownerAccess?: OwnerAccess; error?: string }>;
   employeeCodes: EmployeeAccess[];
   nextEmployeeCode: string;
@@ -333,6 +299,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const [authToken, setAuthToken] = useState<string | null>(null);
   const [adminSetupRequired, setAdminSetupRequired] = useState<boolean>(false);
   const [envPasswordConfigured, setEnvPasswordConfigured] = useState<boolean>(false);
+  const [adminEmail, setAdminEmail] = useState<string>(ADMIN_EMAIL);
   const [authStatusLoaded, setAuthStatusLoaded] = useState<boolean>(false);
   const [ownerAccess, setOwnerAccess] = useState<OwnerAccess | null>(null);
   const [employeeCodes, setEmployeeCodes] = useState<EmployeeAccess[]>([]);
@@ -769,8 +736,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     let active = true;
     fetch('/api/auth/status')
       .then((r) => r.json())
-      .then((data: { adminSetupRequired?: boolean; envPasswordConfigured?: boolean }) => {
+      .then((data: { adminEmail?: string; adminSetupRequired?: boolean; envPasswordConfigured?: boolean }) => {
         if (!active) return;
+        if (typeof data.adminEmail === 'string' && data.adminEmail.trim()) {
+          setAdminEmail(data.adminEmail.trim());
+        }
         setAdminSetupRequired(Boolean(data.adminSetupRequired));
         setEnvPasswordConfigured(Boolean(data.envPasswordConfigured));
       })
@@ -1035,83 +1005,6 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
   };
 
-  const requestPasswordReset = async (identifier: string, mode?: 'admin' | 'employee') => {
-    try {
-      const res = await fetch('/api/auth/reset/request', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ identifier, mode }),
-      });
-      const data = await res.json();
-      if (!res.ok) {
-        return { ok: false, error: data.error || 'Impossible d’envoyer le code de confirmation.' };
-      }
-      return {
-        ok: true,
-        resetId: data.resetId,
-        accountType: data.accountType,
-        accountLabel: data.accountLabel,
-        channel: data.channel,
-        demoMode: Boolean(data.demoMode),
-        demoCode: typeof data.demoCode === 'string' ? data.demoCode : undefined,
-        message: data.message,
-      };
-    } catch {
-      return { ok: false, error: 'Impossible de contacter le serveur.' };
-    }
-  };
-
-  const verifyPasswordResetCode = async (resetId: string, code: string) => {
-    try {
-      const res = await fetch('/api/auth/reset/verify', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ resetId, code }),
-      });
-      const data = await res.json();
-      if (!res.ok) {
-        return { ok: false, error: data.error || 'Code de confirmation invalide.' };
-      }
-      return {
-        ok: true,
-        resetToken: data.resetToken,
-        accountType: data.accountType,
-        accountLabel: data.accountLabel,
-      };
-    } catch {
-      return { ok: false, error: 'Impossible de contacter le serveur.' };
-    }
-  };
-
-  const confirmPasswordReset = async (
-    resetToken: string,
-    newCode: string,
-    confirmNewCode: string
-  ) => {
-    try {
-      const res = await fetch('/api/auth/reset/confirm', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ resetToken, newCode, confirmNewCode }),
-      });
-      const data = await res.json();
-      if (!res.ok) {
-        return { ok: false, error: data.error || 'Impossible de changer le code.' };
-      }
-      if (data.accountType === 'admin') {
-        setAdminSetupRequired(false);
-      }
-      return {
-        ok: true,
-        accountType: data.accountType,
-        updatedCode: typeof data.updatedCode === 'string' ? data.updatedCode : undefined,
-        message: data.message,
-      };
-    } catch {
-      return { ok: false, error: 'Impossible de contacter le serveur.' };
-    }
-  };
-
   // Sync rolesStore PINs & owner label from the single server list (ownerAccess + employeeCodes)
   useEffect(() => {
     if (!ownerAccess && employeeCodes.length === 0) return;
@@ -1147,6 +1040,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     pin: string;
     phone?: string;
     roleLabel?: string;
+    newPassword?: string;
   }): Promise<{ ok: boolean; ownerAccess?: OwnerAccess; error?: string }> => {
     const token = authTokenRef.current;
     if (!token) return { ok: false, error: 'Session expirée.' };
@@ -1163,10 +1057,23 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       if (!res.ok) {
         return { ok: false, error: data.error || 'Erreur lors de la mise à jour.' };
       }
-      if (data.ownerAccess) setOwnerAccess(data.ownerAccess);
+      if (data.ownerAccess) {
+        setOwnerAccess(data.ownerAccess);
+        if (typeof data.ownerAccess.email === 'string' && data.ownerAccess.email.trim()) {
+          setAdminEmail(data.ownerAccess.email.trim());
+        }
+      }
+      if (data.passwordChanged) {
+        setEnvPasswordConfigured(false);
+      }
       if (Array.isArray(data.employees)) setEmployeeCodes(data.employees);
       if (typeof data.version === 'number') serverVersionRef.current = data.version;
-      showToast('Rôle Propriétaire mis à jour partout', 'success');
+      showToast(
+        data.passwordChanged
+          ? 'Email, PIN et mot de passe Admin mis à jour'
+          : 'Rôle Propriétaire mis à jour partout',
+        'success'
+      );
       return { ok: true, ownerAccess: data.ownerAccess };
     } catch {
       return { ok: false, error: 'Impossible de contacter le serveur.' };
@@ -1653,16 +1560,13 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         setFocusTarget,
         clearFocusTarget,
         loginWithPin,
-        adminEmail: ADMIN_EMAIL,
+        adminEmail,
         adminSetupRequired,
         envPasswordConfigured,
         authStatusLoaded,
         setupAdmin,
         loginAsAdmin,
         loginAsEmployee,
-        requestPasswordReset,
-        verifyPasswordResetCode,
-        confirmPasswordReset,
         ownerAccess,
         updateOwnerAccess,
         employeeCodes,
