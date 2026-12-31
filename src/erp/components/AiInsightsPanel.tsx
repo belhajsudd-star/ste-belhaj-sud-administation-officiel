@@ -117,17 +117,17 @@ export const AiInsightsPanel: React.FC = () => {
   };
 
   return (
-    <div className="mx-card p-5 space-y-4">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="flex items-center gap-2.5">
-          <div className="w-9 h-9 rounded-full bg-[#F2F6FC] border border-[#D6E2F0] flex items-center justify-center text-[#1A3A7A]">
-            <Sparkles className="w-4 h-4" />
+    <div className="bg-white dark:bg-[#0F3A66]/85 rounded-[16px] border border-[#E5E7EB] dark:border-[#1B8FE0]/70 shadow-[0_2px_12px_rgba(15,42,92,0.04)] p-5 sm:p-6 space-y-5">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="flex items-center gap-3">
+          <div className="w-10 h-10 rounded-xl bg-[#FFF3E8] border border-[#FFD7B8] flex items-center justify-center text-[#FF6B00] shrink-0">
+            <Sparkles className="w-5 h-5" />
           </div>
           <div>
-            <h2 className="text-[18px] font-semibold text-[#0F2A4A] dark:text-white leading-[1.5] text-start">
+            <h2 className="text-[19px] font-bold text-[#0F2A5C] dark:text-white leading-snug text-start">
               {t('Recommandations & Insights IA', 'توصيات وتحليلات ذكية', 'AI Recommendations & Insights')}
             </h2>
-            <p className="text-[11px] text-[#64748B] dark:text-neutral-400">
+            <p className="text-[13px] text-[#6B7280] dark:text-neutral-300 mt-0.5">
               {t(
                 'Analyse en temps réel des ventes, stocks, marges et dettes',
                 'تحليل مباشر للمبيعات والمخزون والهوامش والديون',
@@ -136,12 +136,12 @@ export const AiInsightsPanel: React.FC = () => {
             </p>
           </div>
         </div>
-        <span className="text-[11px] font-medium text-[#1A3A7A]">
+        <span className="px-3 py-1 rounded-full bg-[#F3F4F6] text-[12px] font-semibold text-[#0F2A5C]">
           {getLangOption(language).label}
         </span>
       </div>
 
-      <div className="flex flex-wrap gap-2">
+      <div className="flex flex-wrap gap-2.5">
         {quickPrompts.map((qp) => (
           <button
             key={qp.label}
@@ -151,7 +151,7 @@ export const AiInsightsPanel: React.FC = () => {
               setPrompt(qp.query);
               askAi(qp.query);
             }}
-            className="mx-btn-outline px-3.5 py-1.5 text-xs font-semibold disabled:opacity-50 whitespace-nowrap"
+            className="px-4 py-2 rounded-xl bg-white dark:bg-white/10 border border-[#E5E7EB] dark:border-white/20 text-[#0F2A5C] dark:text-white text-[13px] font-semibold shadow-[0_1px_2px_rgba(15,42,92,0.04)] hover:border-[#FF6B00] hover:bg-[#FFF7F0] hover:text-[#FF6B00] transition disabled:opacity-50 whitespace-nowrap cursor-pointer"
           >
             {qp.label}
           </button>
@@ -163,7 +163,7 @@ export const AiInsightsPanel: React.FC = () => {
           e.preventDefault();
           askAi();
         }}
-        className="flex gap-2"
+        className="flex flex-col sm:flex-row gap-2.5"
       >
         <input
           value={prompt}
@@ -173,27 +173,27 @@ export const AiInsightsPanel: React.FC = () => {
             'اسأل عن المخزون أو الأرباح أو العملاء...',
             'Ask a question about your business...'
           )}
-          className="mx-input flex-1 px-3.5 py-2 text-xs sm:text-sm"
+          className="flex-1 h-12 px-4 rounded-xl bg-[#F8F9FB] dark:bg-white/10 border border-[#D1D5DB] dark:border-white/20 text-[14px] text-[#0F2A5C] dark:text-white placeholder:text-[#9CA3AF] focus:outline-none focus:bg-white focus:border-[#FF6B00] focus:ring-2 focus:ring-[#FF6B00]/15 transition"
         />
         <button
           type="submit"
           disabled={loading || !prompt.trim()}
-          className="mx-btn-primary px-4 py-2 text-xs font-semibold inline-flex items-center gap-1.5 shrink-0"
+          className="h-12 px-6 rounded-xl bg-[#FF6B00] hover:bg-[#E86000] text-white text-[14px] font-semibold inline-flex items-center justify-center gap-2 shadow-[0_6px_16px_-4px_rgba(255,107,0,0.38)] transition disabled:opacity-50 shrink-0 cursor-pointer"
         >
-          {loading ? <RefreshCw className="w-3.5 h-3.5 animate-spin" /> : <Send className="w-3.5 h-3.5" />}
+          {loading ? <RefreshCw className="w-4 h-4 animate-spin" /> : <Send className="w-4 h-4" />}
           {t('Analyser', 'تحليل', 'Analyze')}
         </button>
       </form>
 
       {error && (
-        <div className="p-3 rounded-2xl bg-[#F2F6FC] border border-[#C7D6EA] text-xs text-[#1A3A7A] flex items-start gap-2">
+        <div className="p-3.5 rounded-xl bg-[#FEF2F2] border border-[#FECACA] text-xs text-[#B91C1C] flex items-start gap-2">
           <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
           <span>{error}</span>
         </div>
       )}
 
       {reply && (
-        <div className="p-4 rounded-2xl bg-[#F8FAFD] dark:bg-[#1A1A1A] border border-[#E2EAF4] text-xs sm:text-sm text-[#0F172A] dark:text-neutral-100 whitespace-pre-wrap">
+        <div className="p-4 rounded-xl bg-[#F8F9FB] dark:bg-[#1A1A1A] border border-[#E5E7EB] text-[13px] sm:text-[14px] leading-relaxed text-[#0F2A5C] dark:text-neutral-100 whitespace-pre-wrap">
           {reply}
         </div>
       )}

@@ -4,7 +4,9 @@ import {
   AppState,
   BackupEntry,
   BusinessDocument,
+  EmployeeAccess,
   Language,
+  OwnerAccess,
   PageId,
   PermissionMatrix,
   Product,
@@ -13,7 +15,7 @@ import {
   UserAccount,
   UserRole,
 } from './types';
-import { INITIAL_STATE } from './seedData';
+import { INITIAL_PRODUCTS, INITIAL_STATE } from './seedData';
 import { nowTimestamp } from './components/Brand';
 import { formatDocNumberDisplay } from './utils/docCounters';
 import {
@@ -45,11 +47,6 @@ import {
   getRoleLabel,
 } from './i18n';
 import {
-  buildCatalogue3Products,
-  cleanCatalogText,
-  isBadImportedProductName,
-} from './utils/localCatalogParser';
-import {
   ROLES_STORAGE_KEY,
   ROLES_UPDATED_EVENT,
   StoredRolesState,
@@ -59,11 +56,79 @@ import {
   getFirstAccessiblePageForRole,
   getRoleDisplayName,
   loadRolesStore,
+  saveRolesStore,
   resolveRoleForUser,
 } from './utils/rolesStore';
 
 const STORAGE_KEY = 'motorxia_erp_site2_v2_catalog';
-const CAT3_MIGRATION_KEY = 'motorxia_cat3_cleanup_v1';
+const ADMIN_EMAIL = 'belhajsudd@gmail.com';
+const SYNC_KEYS: Array<keyof AppState> = [
+  'products',
+  'stockMovements',
+  'sales',
+  'documents',
+  'orders',
+  'clients',
+  'workers',
+  'suppliers',
+  'distributors',
+  'caisseHistory',
+  'returns',
+  'expenses',
+  'deliveries',
+  'contracts',
+  'offers',
+  'targets',
+  'priceHistory',
+  'notifications',
+  'notes',
+  'backups',
+  'securityLogs',
+  'settings',
+  'taskPermissions',
+];
+
+const EMPLOYEE_SYNC_KEYS = new Set<keyof AppState>([
+  'products',
+  'stockMovements',
+  'sales',
+  'documents',
+  'orders',
+  'clients',
+  'caisseHistory',
+  'returns',
+  'deliveries',
+  'notifications',
+]);
+
+interface ServerSessionUser {
+  id: string;
+  name: string;
+  email?: string;
+  code?: string;
+  role: UserRole;
+  isAdmin: boolean;
+  employeeId?: string;
+}
+
+const buildUserAccountFromSession = (
+  u: ServerSessionUser,
+  taskPermissions: TaskPermissionsMap
+): UserAccount => ({
+  id: u.id,
+  name: u.name,
+  role: u.isAdmin ? 'owner' : u.role,
+  roleLabel: u.isAdmin ? 'Admin' : u.code ? `Employé (${u.code})` : 'Employé',
+  pin: u.isAdmin ? '1111' : '0000',
+  phone: u.isAdmin ? '05 28 26 79 86' : '',
+  email: u.email,
+  city: 'Agadir',
+  blocked: false,
+  fingerprintEnabled: false,
+  lastLogin: nowTimestamp(),
+  permissions: getLegacyMatrixForRole(u.isAdmin ? 'owner' : u.role, taskPermissions),
+  employeeCode: u.code,
+});
 
 export interface FocusTarget {
   page: PageId;
@@ -82,6 +147,76 @@ interface AppContextValue {
   setFocusTarget: (target: { page: PageId; id?: string; query?: string } | null) => void;
   clearFocusTarget: () => void;
   loginWithPin: (pin: string, method?: 'PIN' | 'Empreinte') => { ok: boolean; error?: string };
+  adminEmail: string;
+  adminSetupRequired: boolean;
+  envPasswordConfigured: boolean;
+  authStatusLoaded: boolean;
+  setupAdmin: (email: string, password: string, confirmPassword: string) => Promise<{ ok: boolean; error?: string }>;
+  loginAsAdmin: (email: string, password: string) => Promise<{ ok: boolean; error?: string }>;
+  loginAsEmployee: (email: string, code: string) => Promise<{ ok: boolean; error?: string }>;
+  requestPasswordReset: (
+    identifier: string,
+    mode?: 'admin' | 'employee'
+  ) => Promise<{
+    ok: boolean;
+    error?: string;
+    resetId?: string;
+    accountType?: 'admin' | 'employee';
+    accountLabel?: string;
+    channel?: 'email' | 'phone';
+    demoMode?: boolean;
+    demoCode?: string;
+    message?: string;
+  }>;
+  verifyPasswordResetCode: (
+    resetId: string,
+    code: string
+  ) => Promise<{
+    ok: boolean;
+    error?: string;
+    resetToken?: string;
+    accountType?: 'admin' | 'employee';
+    accountLabel?: string;
+  }>;
+  confirmPasswordReset: (
+    resetToken: string,
+    newCode: string,
+    confirmNewCode: string
+  ) => Promise<{
+    ok: boolean;
+    error?: string;
+    accountType?: 'admin' | 'employee';
+    updatedCode?: string;
+    message?: string;
+  }>;
+  ownerAccess: OwnerAccess | null;
+  updateOwnerAccess: (payload: {
+    name: string;
+    email: string;
+    pin: string;
+    phone?: string;
+    roleLabel?: string;
+  }) => Promise<{ ok: boolean; ownerAccess?: OwnerAccess; error?: string }>;
+  employeeCodes: EmployeeAccess[];
+  nextEmployeeCode: string;
+  createEmployeeAccess: (payload: {
+    name: string;
+    email?: string;
+    code?: string;
+    phone?: string;
+    role: EmployeeAccess['role'];
+  }) => Promise<{ ok: boolean; employee?: EmployeeAccess; error?: string }>;
+  updateEmployeeAccess: (
+    id: string,
+    payload: {
+      name: string;
+      email?: string;
+      code: string;
+      phone?: string;
+      role?: EmployeeAccess['role'];
+    }
+  ) => Promise<{ ok: boolean; employee?: EmployeeAccess; error?: string }>;
+  deleteEmployeeAccess: (id: string) => Promise<{ ok: boolean; error?: string }>;
   logout: () => void;
   canAccessPage: (page: PageId, user?: UserAccount | null) => boolean;
   canDo: (task: TaskPermissionKey, user?: UserAccount | null) => boolean;
@@ -166,89 +301,26 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           blocked: u.role === 'owner' ? false : Boolean(u.blocked),
           permissions: getLegacyMatrixForRole(u.role, taskPermissions),
         }));
-        const rawProducts = Array.isArray(parsed.products) ? parsed.products : INITIAL_STATE.products;
-        // Always purge corrupted OCR products like "MOTORXIA W-40 CH-4/5J"
-        const removedBadIds = new Set<string>();
-        let cleanedProducts: Product[] = rawProducts.filter((p) => {
-          if (isBadImportedProductName(p.name) || p.id === 'cat-prime-sae40') {
-            removedBadIds.add(p.id);
-            return false;
-          }
-          return true;
-        });
 
-        const migrationDone = (() => {
-          try {
-            return localStorage.getItem(CAT3_MIGRATION_KEY) === 'done';
-          } catch {
-            return false;
-          }
-        })();
-
-        if (!migrationDone) {
-          const seedMap = new Map(INITIAL_STATE.products.map((sp) => [sp.id, sp]));
-          cleanedProducts = cleanedProducts.map((p) => {
-            const seed = seedMap.get(p.id);
-            if (seed) {
-              // Preserve user-entered price/stock/barcode/images while updating clean name, single grade & clean French description
-              return {
-                ...p,
-                name: seed.name,
-                category: seed.category,
-                gradeType: seed.gradeType,
-                viscosityGrades: seed.viscosityGrades,
-                specs: seed.specs,
-                description: seed.description,
-              };
-            }
-            const cleanName = cleanCatalogText(p.name || '');
-            const cleanDesc = cleanCatalogText(p.description || '');
-            const singleGrade = p.viscosityGrades && p.viscosityGrades.includes(',')
-              ? p.viscosityGrades.split(',')[0].trim()
-              : p.viscosityGrades;
-            return {
-              ...p,
-              name: cleanName || p.name,
-              description: cleanDesc,
-              viscosityGrades: singleGrade,
-            };
-          });
-
-          // Insert clean catalogue-3.pdf separate products if missing
-          const existingIds = new Set(cleanedProducts.map((p) => p.id));
-          const cat3ToAdd = buildCatalogue3Products().filter((p) => !existingIds.has(p.id));
-          if (cat3ToAdd.length > 0) {
-            cleanedProducts = [...cleanedProducts, ...cat3ToAdd];
-          }
-
-          try {
-            localStorage.setItem(CAT3_MIGRATION_KEY, 'done');
-          } catch {
-            // ignore storage errors
-          }
-        }
-
-        const cleanedMovements = Array.isArray(parsed.stockMovements)
-          ? parsed.stockMovements.filter(
-              (m) => !removedBadIds.has(m.productId) && !isBadImportedProductName(m.productName)
-            )
-          : INITIAL_STATE.stockMovements;
-
+        // Permanently never resurrect demo products from localStorage cache;
+        // the server is the single source of truth for shared stock (starts empty []).
         return {
           ...INITIAL_STATE,
           ...parsed,
           taskPermissions,
-          products: cleanedProducts,
-          stockMovements: cleanedMovements,
+          products: INITIAL_PRODUCTS,
+          stockMovements: [],
           users: normalizedUsers,
           settings: mergedSettings,
         };
       }
     } catch {
-      // Fallback to initial demo state
+      // Fallback to empty initial state
     }
     return {
       ...INITIAL_STATE,
+      products: INITIAL_PRODUCTS,
+      stockMovements: [],
       settings: {
         ...INITIAL_STATE.settings,
         language: savedLang,
@@ -257,6 +329,24 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   });
 
   const [currentUserId, setCurrentUserId] = useState<string | null>(null);
+  const [sessionUser, setSessionUser] = useState<UserAccount | null>(null);
+  const [authToken, setAuthToken] = useState<string | null>(null);
+  const [adminSetupRequired, setAdminSetupRequired] = useState<boolean>(false);
+  const [envPasswordConfigured, setEnvPasswordConfigured] = useState<boolean>(false);
+  const [authStatusLoaded, setAuthStatusLoaded] = useState<boolean>(false);
+  const [ownerAccess, setOwnerAccess] = useState<OwnerAccess | null>(null);
+  const [employeeCodes, setEmployeeCodes] = useState<EmployeeAccess[]>([]);
+  const [nextEmployeeCode, setNextEmployeeCode] = useState<string>('EMP-001');
+
+  const authTokenRef = useRef<string | null>(null);
+  const sessionUserRef = useRef<UserAccount | null>(null);
+  const serverVersionRef = useRef<number>(0);
+  const lastSyncedJsonRef = useRef<Record<string, string>>({});
+  const isHydratingRef = useRef<boolean>(false);
+  const pushInFlightRef = useRef<boolean>(false);
+
+  authTokenRef.current = authToken;
+  sessionUserRef.current = sessionUser;
   const [activePage, setActivePageRaw] = useState<PageId>('dashboard');
   const [focusTarget, setFocusTargetRaw] = useState<FocusTarget | null>(null);
   const [toast, setToast] = useState<{ message: string; type: 'info' | 'success' | 'error' } | null>(null);
@@ -314,9 +404,15 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   }, []);
 
   const language: Language = normalizeLanguage(state.settings.language);
-  const currentUser = state.users.find((u) => u.id === currentUserId) || null;
+  const currentUser = sessionUser || (currentUserId ? state.users.find((u) => u.id === currentUserId) || null : null);
   const activeRoleDef = currentUser ? resolveRoleForUser(currentUser, rolesStore) : null;
-  const activeRoleName = currentUser ? getRoleDisplayName(currentUser, rolesStore, language) : '';
+  const activeRoleName = currentUser
+    ? currentUser.role === 'owner'
+      ? 'Admin'
+      : currentUser.employeeCode
+        ? `${getRoleDisplayName(currentUser, rolesStore, language)} (${currentUser.employeeCode})`
+        : getRoleDisplayName(currentUser, rolesStore, language)
+    : '';
   const taskPermissions = normalizeTaskPermissions(state.taskPermissions);
 
   useEffect(() => {
@@ -600,43 +696,260 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
   };
 
-  const loginWithPin = (pin: string, method: 'PIN' | 'Empreinte' = 'PIN') => {
-    const cleanPin = pin.trim();
-    const latestRoles = loadRolesStore();
-    let user = state.users.find((u) => u.pin === cleanPin);
-    if (!user) {
-      const matchedRole = latestRoles.roles.find((r) => r.pin === cleanPin);
-      if (matchedRole) {
-        user =
-          state.users.find((u) => latestRoles.userRoleAssignments[u.id] === matchedRole.id) ||
-          (matchedRole.mappedUserRole
-            ? state.users.find((u) => u.role === matchedRole.mappedUserRole)
-            : undefined);
+  const applyServerState = useCallback(
+    (incoming: Record<string, unknown> | undefined, nextVersion: number) => {
+      if (!incoming || typeof incoming !== 'object') return;
+      serverVersionRef.current = nextVersion;
+      isHydratingRef.current = true;
+      setState((prev) => {
+        const next: AppState = { ...prev };
+        for (const key of SYNC_KEYS) {
+          if (key in incoming && incoming[key] !== undefined) {
+            if (key === 'settings') {
+              const incomingSettings = incoming.settings as Partial<AppState['settings']>;
+              next.settings = {
+                ...prev.settings,
+                ...incomingSettings,
+                language: prev.settings.language,
+              };
+            } else if (key === 'taskPermissions') {
+              next.taskPermissions = normalizeTaskPermissions(
+                incoming.taskPermissions as Partial<TaskPermissionsMap>
+              );
+            } else if (Array.isArray(incoming[key])) {
+              (next as unknown as Record<string, unknown>)[key] = incoming[key];
+            }
+          }
+        }
+        // Never resurrect demo products if missing
+        if (!Array.isArray(next.products)) {
+          next.products = INITIAL_PRODUCTS;
+        }
+        const snapshot: Record<string, string> = {};
+        for (const key of SYNC_KEYS) {
+          try {
+            snapshot[key] = JSON.stringify(next[key]);
+          } catch {
+            snapshot[key] = '';
+          }
+        }
+        lastSyncedJsonRef.current = snapshot;
+        return next;
+      });
+      window.setTimeout(() => {
+        isHydratingRef.current = false;
+      }, 60);
+    },
+    []
+  );
+
+  const clearSessionState = useCallback(() => {
+    setAuthToken(null);
+    authTokenRef.current = null;
+    setSessionUser(null);
+    sessionUserRef.current = null;
+    setCurrentUserId(null);
+    setOwnerAccess(null);
+    setEmployeeCodes([]);
+    setFocusTargetRaw(null);
+    setPrintDoc(null);
+    serverVersionRef.current = 0;
+    lastSyncedJsonRef.current = {};
+    if (typeof window !== 'undefined' && window.history) {
+      depthRef.current = 1;
+      window.history.replaceState(
+        { __sbsNav: true, isSentinel: false, page: 'dashboard', depth: 1 },
+        ''
+      );
+    }
+  }, []);
+
+  // Load initial auth status (checks whether first-run Admin password setup is required)
+  useEffect(() => {
+    let active = true;
+    fetch('/api/auth/status')
+      .then((r) => r.json())
+      .then((data: { adminSetupRequired?: boolean; envPasswordConfigured?: boolean }) => {
+        if (!active) return;
+        setAdminSetupRequired(Boolean(data.adminSetupRequired));
+        setEnvPasswordConfigured(Boolean(data.envPasswordConfigured));
+      })
+      .catch(() => {
+        // Ignore network error on boot
+      })
+      .finally(() => {
+        if (active) setAuthStatusLoaded(true);
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  // Push local state mutations to the shared server store so Admin & Employees share 1 single stock
+  useEffect(() => {
+    const token = authTokenRef.current;
+    const user = sessionUserRef.current;
+    if (!token || !user || isHydratingRef.current) return;
+
+    const patch: Record<string, unknown> = {};
+    const pendingSnapshot: Record<string, string> = {};
+    const isAdminUser = user.role === 'owner';
+
+    for (const key of SYNC_KEYS) {
+      if (!isAdminUser && !EMPLOYEE_SYNC_KEYS.has(key)) continue;
+      let serialized = '';
+      try {
+        serialized = JSON.stringify(state[key]);
+      } catch {
+        continue;
+      }
+      if (lastSyncedJsonRef.current[key] !== undefined && lastSyncedJsonRef.current[key] !== serialized) {
+        patch[key] = state[key];
+        pendingSnapshot[key] = serialized;
       }
     }
-    if (!user) {
-      return {
-        ok: false,
-        error: tr(language, 'Code PIN incorrect', 'رمز PIN غير صحيح', 'Incorrect PIN code'),
-      };
-    }
-    if (user.blocked) {
-      return {
-        ok: false,
-        error: tr(
-          language,
-          'Compte bloqué — contactez le propriétaire',
-          'الحساب محظور — تواصل مع المالك',
-          'Account blocked — contact the owner'
-        ),
-      };
-    }
-    const ts = nowTimestamp();
-    const landing = defaultLandingPage(user.role, taskPermissions, user, latestRoles);
-    const roleDisplayName = getRoleDisplayName(user, latestRoles, language);
+
+    if (Object.keys(patch).length === 0) return;
+
+    // Immediately record serialized snapshot so rapid updates don't duplicate
+    lastSyncedJsonRef.current = { ...lastSyncedJsonRef.current, ...pendingSnapshot };
+    pushInFlightRef.current = true;
+
+    const timer = window.setTimeout(() => {
+      fetch('/api/sync/patch', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({ patch }),
+      })
+        .then(async (res) => {
+          if (res.status === 401) {
+            clearSessionState();
+            showToast(
+              tr(
+                languageRef.current,
+                'Votre session a expiré ou votre code employé a été supprimé.',
+                'انتهت جلستك أو تم حذف رمزك من طرف الإدارة.',
+                'Session expired or employee code revoked.'
+              ),
+              'error',
+              4500
+            );
+            return;
+          }
+          const data = (await res.json()) as { version?: number };
+          if (typeof data.version === 'number') {
+            serverVersionRef.current = Math.max(serverVersionRef.current, data.version);
+          }
+        })
+        .catch(() => {
+          // Offline transient failure; next poll or mutation will sync
+        })
+        .finally(() => {
+          pushInFlightRef.current = false;
+        });
+    }, 180);
+
+    return () => {
+      window.clearTimeout(timer);
+    };
+  }, [state, clearSessionState, showToast]);
+
+  // Poll server every 2s (and on tab focus) for real-time shared stock sync between Admin and Employees
+  useEffect(() => {
+    if (!authToken) return;
+    let cancelled = false;
+
+    const poll = () => {
+      if (cancelled || pushInFlightRef.current || isHydratingRef.current) return;
+      fetch(`/api/sync/state?sinceVersion=${serverVersionRef.current}`, {
+        headers: { Authorization: `Bearer ${authToken}` },
+      })
+        .then(async (res) => {
+          if (cancelled) return;
+          if (res.status === 401) {
+            clearSessionState();
+            showToast(
+              tr(
+                languageRef.current,
+                'Votre code employé a été supprimé par l’Admin.',
+                'تم حذف رمزك من طرف الإدارة.',
+                'Your employee code was removed by Admin.'
+              ),
+              'error',
+              5000
+            );
+            return;
+          }
+          if (!res.ok) return;
+          const data = (await res.json()) as {
+            unchanged?: boolean;
+            version?: number;
+            state?: Record<string, unknown>;
+            ownerAccess?: OwnerAccess;
+            employees?: EmployeeAccess[];
+            nextCode?: string;
+          };
+          if (cancelled || data.unchanged || pushInFlightRef.current) return;
+          if (typeof data.version === 'number' && data.state) {
+            applyServerState(data.state, data.version);
+          }
+          if (data.ownerAccess && typeof data.ownerAccess === 'object') {
+            setOwnerAccess(data.ownerAccess);
+          }
+          if (Array.isArray(data.employees)) {
+            setEmployeeCodes(data.employees);
+          }
+          if (typeof data.nextCode === 'string') {
+            setNextEmployeeCode(data.nextCode);
+          }
+        })
+        .catch(() => {
+          // Ignore transient polling error
+        });
+    };
+
+    const intervalId = window.setInterval(poll, 2000);
+    const onFocus = () => poll();
+    window.addEventListener('focus', onFocus);
+    return () => {
+      cancelled = true;
+      window.clearInterval(intervalId);
+      window.removeEventListener('focus', onFocus);
+    };
+  }, [authToken, applyServerState, clearSessionState, showToast]);
+
+  const finishAuthenticatedSession = (data: {
+    token: string;
+    user: ServerSessionUser;
+    version: number;
+    state: Record<string, unknown>;
+    ownerAccess?: OwnerAccess;
+    employees?: EmployeeAccess[];
+    nextCode?: string;
+  }) => {
+    const latestRoles = loadRolesStore();
+    const account = buildUserAccountFromSession(data.user, taskPermissions);
+    const landing = defaultLandingPage(account.role, taskPermissions, account, latestRoles);
     resetExitAttempt();
     allowExitRef.current = false;
-    setCurrentUserId(user.id);
+    authTokenRef.current = data.token;
+    sessionUserRef.current = account;
+    setAuthToken(data.token);
+    setSessionUser(account);
+    setCurrentUserId(account.id);
+    if (data.ownerAccess && typeof data.ownerAccess === 'object') {
+      setOwnerAccess(data.ownerAccess);
+    }
+    if (Array.isArray(data.employees)) {
+      setEmployeeCodes(data.employees);
+    }
+    if (typeof data.nextCode === 'string') {
+      setNextEmployeeCode(data.nextCode);
+    }
+    applyServerState(data.state, data.version);
     setActivePageRaw(landing);
     if (typeof window !== 'undefined' && window.history) {
       depthRef.current = 1;
@@ -645,48 +958,355 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         ''
       );
     }
-    setState((prev) => ({
-      ...prev,
-      users: prev.users.map((u) =>
-        u.id === user!.id ? { ...u, lastLogin: ts, roleLabel: roleDisplayName } : u
-      ),
-      securityLogs: [
-        {
-          id: `sl-${Date.now()}`,
-          timestamp: ts,
-          user: user.name,
-          role: user.role,
-          action: `Connexion ${method}`,
-          details: `Accès ${roleDisplayName}`,
-        },
-        ...prev.securityLogs.slice(0, 99),
-      ],
-    }));
     showToast(
       tr(
         language,
-        `Bienvenue ${user.name} (${roleDisplayName})`,
-        `مرحبًا ${user.name} (${roleDisplayName})`,
-        `Welcome ${user.name} (${roleDisplayName})`
+        `Bienvenue ${account.name}`,
+        `مرحبًا ${account.name}`,
+        `Welcome ${account.name}`
       ),
       'success'
     );
-    return { ok: true };
   };
 
+  const setupAdmin = async (
+    email: string,
+    password: string,
+    confirmPassword: string
+  ): Promise<{ ok: boolean; error?: string }> => {
+    try {
+      const res = await fetch('/api/auth/admin/setup', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email, password, confirmPassword }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        return { ok: false, error: data.error || 'Erreur lors de la configuration Admin.' };
+      }
+      setAdminSetupRequired(false);
+      finishAuthenticatedSession(data);
+      return { ok: true };
+    } catch {
+      return { ok: false, error: 'Impossible de contacter le serveur.' };
+    }
+  };
+
+  const loginAsAdmin = async (
+    email: string,
+    password: string
+  ): Promise<{ ok: boolean; error?: string }> => {
+    try {
+      const res = await fetch('/api/auth/admin/login', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email, password }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        if (data.setupRequired) setAdminSetupRequired(true);
+        return { ok: false, error: data.error || 'Email ou mot de passe Admin incorrect.' };
+      }
+      finishAuthenticatedSession(data);
+      return { ok: true };
+    } catch {
+      return { ok: false, error: 'Impossible de contacter le serveur.' };
+    }
+  };
+
+  const loginAsEmployee = async (
+    email: string,
+    code: string
+  ): Promise<{ ok: boolean; error?: string }> => {
+    try {
+      const res = await fetch('/api/auth/employee/login', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email, code }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        return { ok: false, error: data.error || 'Email ou Code employé invalide.' };
+      }
+      finishAuthenticatedSession(data);
+      return { ok: true };
+    } catch {
+      return { ok: false, error: 'Impossible de contacter le serveur.' };
+    }
+  };
+
+  const requestPasswordReset = async (identifier: string, mode?: 'admin' | 'employee') => {
+    try {
+      const res = await fetch('/api/auth/reset/request', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ identifier, mode }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        return { ok: false, error: data.error || 'Impossible d’envoyer le code de confirmation.' };
+      }
+      return {
+        ok: true,
+        resetId: data.resetId,
+        accountType: data.accountType,
+        accountLabel: data.accountLabel,
+        channel: data.channel,
+        demoMode: Boolean(data.demoMode),
+        demoCode: typeof data.demoCode === 'string' ? data.demoCode : undefined,
+        message: data.message,
+      };
+    } catch {
+      return { ok: false, error: 'Impossible de contacter le serveur.' };
+    }
+  };
+
+  const verifyPasswordResetCode = async (resetId: string, code: string) => {
+    try {
+      const res = await fetch('/api/auth/reset/verify', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ resetId, code }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        return { ok: false, error: data.error || 'Code de confirmation invalide.' };
+      }
+      return {
+        ok: true,
+        resetToken: data.resetToken,
+        accountType: data.accountType,
+        accountLabel: data.accountLabel,
+      };
+    } catch {
+      return { ok: false, error: 'Impossible de contacter le serveur.' };
+    }
+  };
+
+  const confirmPasswordReset = async (
+    resetToken: string,
+    newCode: string,
+    confirmNewCode: string
+  ) => {
+    try {
+      const res = await fetch('/api/auth/reset/confirm', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ resetToken, newCode, confirmNewCode }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        return { ok: false, error: data.error || 'Impossible de changer le code.' };
+      }
+      if (data.accountType === 'admin') {
+        setAdminSetupRequired(false);
+      }
+      return {
+        ok: true,
+        accountType: data.accountType,
+        updatedCode: typeof data.updatedCode === 'string' ? data.updatedCode : undefined,
+        message: data.message,
+      };
+    } catch {
+      return { ok: false, error: 'Impossible de contacter le serveur.' };
+    }
+  };
+
+  // Sync rolesStore PINs & owner label from the single server list (ownerAccess + employeeCodes)
+  useEffect(() => {
+    if (!ownerAccess && employeeCodes.length === 0) return;
+    let changed = false;
+    const nextRoles = rolesStore.roles.map((r) => {
+      if (r.isOwner && ownerAccess) {
+        const nextName = ownerAccess.roleLabel || r.name;
+        if (r.pin !== ownerAccess.pin || r.name !== nextName) {
+          changed = true;
+          return { ...r, pin: ownerAccess.pin, name: nextName };
+        }
+        return r;
+      }
+      const matched =
+        employeeCodes.find((e) => e.id === `ec-role-${r.id}`) ||
+        employeeCodes.find((e) => e.role === r.mappedUserRole);
+      if (matched && r.pin !== matched.code) {
+        changed = true;
+        return { ...r, pin: matched.code };
+      }
+      return r;
+    });
+    if (changed) {
+      const updated = { ...rolesStore, roles: nextRoles };
+      setRolesStore(updated);
+      saveRolesStore(updated);
+    }
+  }, [ownerAccess, employeeCodes, rolesStore]);
+
+  const updateOwnerAccess = async (payload: {
+    name: string;
+    email: string;
+    pin: string;
+    phone?: string;
+    roleLabel?: string;
+  }): Promise<{ ok: boolean; ownerAccess?: OwnerAccess; error?: string }> => {
+    const token = authTokenRef.current;
+    if (!token) return { ok: false, error: 'Session expirée.' };
+    try {
+      const res = await fetch('/api/owner-access', {
+        method: 'PUT',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify(payload),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        return { ok: false, error: data.error || 'Erreur lors de la mise à jour.' };
+      }
+      if (data.ownerAccess) setOwnerAccess(data.ownerAccess);
+      if (Array.isArray(data.employees)) setEmployeeCodes(data.employees);
+      if (typeof data.version === 'number') serverVersionRef.current = data.version;
+      showToast('Rôle Propriétaire mis à jour partout', 'success');
+      return { ok: true, ownerAccess: data.ownerAccess };
+    } catch {
+      return { ok: false, error: 'Impossible de contacter le serveur.' };
+    }
+  };
+
+  const createEmployeeAccess = async (payload: {
+    name: string;
+    email?: string;
+    code?: string;
+    phone?: string;
+    role: EmployeeAccess['role'];
+  }): Promise<{ ok: boolean; employee?: EmployeeAccess; error?: string }> => {
+    const token = authTokenRef.current;
+    if (!token) return { ok: false, error: 'Session expirée.' };
+    try {
+      const res = await fetch('/api/employees', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify(payload),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        return { ok: false, error: data.error || 'Erreur création employé.' };
+      }
+      if (Array.isArray(data.employees)) setEmployeeCodes(data.employees);
+      if (typeof data.nextCode === 'string') setNextEmployeeCode(data.nextCode);
+      if (typeof data.version === 'number') serverVersionRef.current = Math.max(serverVersionRef.current, data.version);
+      showToast(
+        tr(
+          language,
+          `Code ${data.employee.code} créé pour ${data.employee.name}`,
+          `تم إنشاء الرمز ${data.employee.code} للموظف ${data.employee.name}`,
+          `Code ${data.employee.code} created for ${data.employee.name}`
+        ),
+        'success'
+      );
+      return { ok: true, employee: data.employee };
+    } catch {
+      return { ok: false, error: 'Impossible de contacter le serveur.' };
+    }
+  };
+
+  const updateEmployeeAccess = async (
+    id: string,
+    payload: {
+      name: string;
+      email?: string;
+      code: string;
+      phone?: string;
+      role?: EmployeeAccess['role'];
+    }
+  ): Promise<{ ok: boolean; employee?: EmployeeAccess; error?: string }> => {
+    const token = authTokenRef.current;
+    if (!token) return { ok: false, error: 'Session expirée.' };
+    try {
+      const res = await fetch(`/api/employees/${encodeURIComponent(id)}`, {
+        method: 'PUT',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify(payload),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        return { ok: false, error: data.error || 'Erreur modification employé.' };
+      }
+      if (Array.isArray(data.employees)) setEmployeeCodes(data.employees);
+      if (typeof data.nextCode === 'string') setNextEmployeeCode(data.nextCode);
+      if (typeof data.version === 'number') serverVersionRef.current = Math.max(serverVersionRef.current, data.version);
+      showToast(
+        tr(
+          language,
+          `Employé ${data.employee.name} mis à jour (${data.employee.code})`,
+          `تم تحديث بيانات الموظف ${data.employee.name} (${data.employee.code})`,
+          `Employee ${data.employee.name} updated (${data.employee.code})`
+        ),
+        'success'
+      );
+      return { ok: true, employee: data.employee };
+    } catch {
+      return { ok: false, error: 'Impossible de contacter le serveur.' };
+    }
+  };
+
+  const deleteEmployeeAccess = async (id: string): Promise<{ ok: boolean; error?: string }> => {
+    const token = authTokenRef.current;
+    if (!token) return { ok: false, error: 'Session expirée.' };
+    try {
+      const res = await fetch(`/api/employees/${encodeURIComponent(id)}`, {
+        method: 'DELETE',
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        return { ok: false, error: data.error || 'Impossible de supprimer ce code.' };
+      }
+      if (Array.isArray(data.employees)) setEmployeeCodes(data.employees);
+      if (typeof data.nextCode === 'string') setNextEmployeeCode(data.nextCode);
+      if (typeof data.version === 'number') serverVersionRef.current = Math.max(serverVersionRef.current, data.version);
+      showToast(
+        tr(
+          language,
+          'Code employé supprimé — accès révoqué immédiatement',
+          'تم حذف رمز الموظف وإلغاء دخوله فورًا',
+          'Employee code deleted — access revoked immediately'
+        ),
+        'success'
+      );
+      return { ok: true };
+    } catch {
+      return { ok: false, error: 'Impossible de contacter le serveur.' };
+    }
+  };
+
+  const loginWithPin = (_pin: string, _method: 'PIN' | 'Empreinte' = 'PIN') => ({
+    ok: false,
+    error: tr(
+      language,
+      'Utilisez le mode ADMIN (email + mot de passe) ou EMPLOYÉ (code EMP-xxx / email).',
+      'استعمل وضع الإدارة (البريد + كلمة المرور) أو الموظف (رمز EMP-xxx).',
+      'Use ADMIN mode (email + password) or EMPLOYEE mode (EMP-xxx code / email).'
+    ),
+  });
+
   const logout = () => {
+    const token = authTokenRef.current;
+    if (token) {
+      fetch('/api/auth/logout', {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${token}` },
+      }).catch(() => {});
+    }
     resetExitAttempt();
     allowExitRef.current = false;
-    setCurrentUserId(null);
-    setFocusTargetRaw(null);
-    setPrintDoc(null);
-    if (typeof window !== 'undefined' && window.history) {
-      depthRef.current = 1;
-      window.history.replaceState(
-        { __sbsNav: true, isSentinel: false, page: 'dashboard', depth: 1 },
-        ''
-      );
-    }
+    clearSessionState();
   };
 
   const addSecurityLog = (action: string, details: string) => {
@@ -982,6 +1602,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     const currentLang = language;
     const resetState: AppState = {
       ...INITIAL_STATE,
+      products: INITIAL_PRODUCTS,
+      stockMovements: [],
       settings: {
         ...INITIAL_STATE.settings,
         language: currentLang,
@@ -993,9 +1615,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     showToast(
       tr(
         currentLang,
-        'Données de démonstration réinitialisées',
-        'تمت إعادة تعيين البيانات التجريبية',
-        'Demo data reset'
+        'Données réinitialisées (0 produit)',
+        'تمت إعادة تعيين البيانات (0 منتج)',
+        'Data reset (0 products)'
       ),
       'info'
     );
@@ -1031,6 +1653,23 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         setFocusTarget,
         clearFocusTarget,
         loginWithPin,
+        adminEmail: ADMIN_EMAIL,
+        adminSetupRequired,
+        envPasswordConfigured,
+        authStatusLoaded,
+        setupAdmin,
+        loginAsAdmin,
+        loginAsEmployee,
+        requestPasswordReset,
+        verifyPasswordResetCode,
+        confirmPasswordReset,
+        ownerAccess,
+        updateOwnerAccess,
+        employeeCodes,
+        nextEmployeeCode,
+        createEmployeeAccess,
+        updateEmployeeAccess,
+        deleteEmployeeAccess,
         logout,
         canAccessPage: (page, u = currentUser) =>
           canUserAccessPage(u, page, taskPermissions, rolesStore),

@@ -7,6 +7,7 @@ import {
   Tooltip,
   ResponsiveContainer,
   CartesianGrid,
+  LabelList,
 } from 'recharts';
 import {
   Plus,
@@ -36,6 +37,13 @@ import {
   Tag,
   Check,
   Copy,
+  TrendingUp,
+  Calendar,
+  CalendarDays,
+  Coins,
+  Receipt,
+  Landmark,
+  ShoppingBag,
 } from 'lucide-react';
 import { QRCodeSVG } from 'qrcode.react';
 import { useApp } from '../store';
@@ -153,6 +161,67 @@ export const DashboardPage: React.FC = () => {
     { month: translateTerm('Déc', language), ventes: totalMonth, profit: totalProfit },
   ];
 
+  const maxChartVal = Math.max(
+    ...chartData.map((d) => Math.max(Number(d.ventes) || 0, Number(d.profit) || 0)),
+    15000
+  );
+  const yStep =
+    maxChartVal <= 15000
+      ? 5000
+      : maxChartVal <= 40000
+      ? 10000
+      : maxChartVal <= 75000
+      ? 15000
+      : Math.ceil(maxChartVal / 5 / 10000) * 10000;
+  const yTop = Math.ceil((maxChartVal * 1.12) / yStep) * yStep;
+  const yTicks: number[] = [];
+  for (let val = 0; val <= yTop; val += yStep) {
+    yTicks.push(val);
+  }
+
+  const formatBarLabelValue = (val: unknown) => {
+    const num = Math.round(Number(val) || 0);
+    return num.toLocaleString('fr-FR');
+  };
+
+  const renderBarValueLabel = (color: string) => (props: {
+    x?: number | string;
+    y?: number | string;
+    width?: number | string;
+    value?: number | string | boolean | null;
+  }) => {
+    const x = Number(props.x ?? 0);
+    const y = Number(props.y ?? 0);
+    const width = Number(props.width ?? 0);
+    const num = Math.round(Number(props.value ?? 0) || 0);
+    const centerX = x + width / 2;
+    const baseY = num === 0 ? y - 6 : y - 16;
+    return (
+      <g>
+        <text
+          x={centerX}
+          y={num === 0 ? baseY - 9 : baseY}
+          textAnchor="middle"
+          fill={color}
+          fontSize={10}
+          fontWeight={700}
+        >
+          {formatBarLabelValue(num)}
+        </text>
+        <text
+          x={centerX}
+          y={num === 0 ? baseY : baseY + 10}
+          textAnchor="middle"
+          fill="#6B7280"
+          fontSize={8.5}
+          fontWeight={600}
+        >
+          DH
+        </text>
+      </g>
+    );
+  };
+
   const stockBreakdown = useMemo(
     () => buildStockTotalsBreakdown(state.products, Math.max(1, state.settings.stockLowThreshold || 10)),
     [state.products, state.settings.stockLowThreshold]
@@ -172,6 +241,7 @@ export const DashboardPage: React.FC = () => {
     label: string;
     value: string;
     sub: string;
+    icon: React.ReactNode;
     accent?: boolean;
     orange?: boolean;
     onClick: () => void;
@@ -180,6 +250,7 @@ export const DashboardPage: React.FC = () => {
       label: t("Chiffre d'affaires (jour)", 'مبيعات اليوم', "Today's Sales"),
       value: formatMAD(totalToday),
       sub: `${salesToday.length} ${t('facture(s)', 'فاتورة', 'invoice(s)')} · ${t('Voir détail →', 'التفاصيل ←', 'Details →')}`,
+      icon: <TrendingUp className="w-5 h-5" />,
       onClick: () =>
         setFinanceModal({
           title: t("Chiffre d'affaires (jour)", 'مبيعات اليوم', "Today's Sales"),
@@ -195,6 +266,7 @@ export const DashboardPage: React.FC = () => {
       label: t('Ventes semaine', 'مبيعات الأسبوع', 'Weekly Sales'),
       value: formatMAD(totalWeek),
       sub: `${t('7 derniers jours', 'آخر 7 أيام', 'Last 7 days')} · ${t('Voir détail →', 'التفاصيل ←', 'Details →')}`,
+      icon: <Calendar className="w-5 h-5" />,
       onClick: () =>
         setFinanceModal({
           title: t('Ventes semaine', 'مبيعات الأسبوع', 'Weekly Sales'),
@@ -209,6 +281,7 @@ export const DashboardPage: React.FC = () => {
       label: t('Ventes du mois', 'مبيعات الشهر', 'Monthly Sales'),
       value: formatMAD(totalMonth),
       sub: `${state.sales.length} ${t('facture(s)', 'فاتورة', 'invoice(s)')} · ${t('Voir détail →', 'التفاصيل ←', 'Details →')}`,
+      icon: <CalendarDays className="w-5 h-5" />,
       onClick: () =>
         setFinanceModal({
           title: t('Ventes du mois', 'مبيعات الشهر', 'Monthly Sales'),
@@ -225,6 +298,7 @@ export const DashboardPage: React.FC = () => {
             label: t('Profit brut', 'الربح الإجمالي', 'Gross Profit'),
             value: formatMAD(totalProfit),
             sub: `${t('Marge moyenne 29%', 'متوسط الهامش 29%', 'Avg. margin 29%')} · ${t('Détail →', 'التفاصيل ←', 'Details →')}`,
+            icon: <Coins className="w-5 h-5" />,
             onClick: () =>
               setFinanceModal({
                 title: t('Profit brut', 'الربح الإجمالي', 'Gross Profit'),
@@ -237,6 +311,7 @@ export const DashboardPage: React.FC = () => {
             label: t('Dépenses', 'المصاريف', 'Expenses'),
             value: formatMAD(totalExpenses),
             sub: `${state.expenses.length} ${t('écritures', 'عملية', 'entries')} · ${t('Voir détail →', 'التفاصيل ←', 'Details →')}`,
+            icon: <Receipt className="w-5 h-5" />,
             onClick: () =>
               setFinanceModal({
                 title: t('Dépenses', 'المصاريف', 'Expenses'),
@@ -250,7 +325,7 @@ export const DashboardPage: React.FC = () => {
                   meta: `${ex.date} · ${translateTerm(ex.payment, language)}`,
                   amount: ex.amount,
                   amountPrefix: '−',
-                  amountClass: 'text-[#FF7A00]',
+                  amountClass: 'text-[#FF6B00]',
                 })),
                 footerActionLabel: t('Ouvrir Dépenses', 'فتح المصاريف', 'Open Expenses'),
                 onFooterAction: () => setActivePage('expenses'),
@@ -260,6 +335,7 @@ export const DashboardPage: React.FC = () => {
             label: t('Profit net', 'الربح الصافي', 'Net Profit'),
             value: formatMAD(netProfit),
             sub: `${t('Ventes − Dépenses', 'المبيعات − المصاريف', 'Sales − Expenses')} · ${t('Détail →', 'التفاصيل ←', 'Details →')}`,
+            icon: <Landmark className="w-5 h-5" />,
             accent: true,
             onClick: () =>
               setFinanceModal({
@@ -281,7 +357,7 @@ export const DashboardPage: React.FC = () => {
                     subtitle: `${state.expenses.length} ${t('écritures', 'عملية', 'entries')}`,
                     amount: totalExpenses,
                     amountPrefix: '−',
-                    amountClass: 'text-[#FF7A00]',
+                    amountClass: 'text-[#FF6B00]',
                     onClick: () => setActivePage('expenses'),
                   },
                 ],
@@ -295,12 +371,14 @@ export const DashboardPage: React.FC = () => {
       label: t('Stock restant', 'المخزون المتبقي', 'Remaining Stock'),
       value: `${stockBreakdown.totalUnits} ${unitShort}`,
       sub: `${stockBreakdown.compactSizeSummary} · ${t('Voir détail →', 'التفاصيل ←', 'Details →')}`,
+      icon: <Package className="w-5 h-5" />,
       onClick: () => setStockDetailOpen(true),
     },
     {
       label: t('Nouvelles commandes', 'الطلبات الجديدة', 'New Orders'),
       value: `${newOrders.length}`,
       sub: `${t('Depuis Site 1', 'من الموقع 1', 'From Website')} · ${t('Ouvrir →', 'فتح ←', 'Open →')}`,
+      icon: <ShoppingBag className="w-5 h-5" />,
       orange: newOrders.length > 0,
       onClick: () => setActivePage('orders'),
     },
@@ -314,29 +392,36 @@ export const DashboardPage: React.FC = () => {
 
   return (
     <div className="space-y-6">
-      <div className="flex flex-wrap items-end justify-between gap-3">
+      {/* Header */}
+      <div className="flex flex-wrap items-end justify-between gap-4">
         <div>
-          <h1 className="text-[28px] font-bold text-[#0F2A4A] dark:text-white leading-[1.5] text-start">
+          <h1 className="text-[28px] sm:text-[32px] font-extrabold tracking-tight text-[#0F2A5C] dark:text-white leading-tight text-start">
             {t('Tableau de bord', 'لوحة التحكم', 'Dashboard')}
           </h1>
-          <p className="text-[14px] font-normal text-[#5A6B7A] dark:text-neutral-300 mt-1">
+          <p className="text-[14px] font-normal text-[#6B7280] dark:text-neutral-300 mt-1">
             {t('Bienvenue, Gérant', 'مرحبًا أيها المدير', 'Welcome back, Manager')} · {t('Vue en temps réel de STE BELHAJ SUD — Agadir', 'نظرة مباشرة على STE BELHAJ SUD — أكادير', 'Real-time overview of STE BELHAJ SUD — Agadir')}
           </p>
         </div>
-        <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto">
+        <div className="flex flex-wrap items-center gap-2.5 w-full sm:w-auto">
           <button
             onClick={() => setActivePage('sales')}
-            className="mx-btn-primary ps-5 pe-2 py-1.5 text-[14px] font-semibold inline-flex items-center gap-2.5"
+            className="bg-[#FF6B00] hover:bg-[#E86000] text-white rounded-xl ps-5 pe-2.5 py-2 text-[14px] font-semibold inline-flex items-center gap-2.5 shadow-[0_6px_18px_-4px_rgba(255,107,0,0.4)] transition cursor-pointer"
           >
             <span>{t('Nouvelle Vente', 'بيع جديد', 'New Sale')}</span>
-            <span className="w-7 h-7 rounded-full bg-white text-[#0F2A4A] flex items-center justify-center shrink-0">
-              <ArrowUpRight className="w-3.5 h-3.5" />
+            <span className="w-7 h-7 rounded-lg bg-white text-[#0F2A5C] flex items-center justify-center shrink-0">
+              <ArrowUpRight className="w-4 h-4" />
             </span>
           </button>
-          <button onClick={() => setActivePage('stock')} className="mx-btn-outline px-4 py-2.5 text-[14px] font-semibold">
+          <button
+            onClick={() => setActivePage('stock')}
+            className="px-4 py-2.5 rounded-xl bg-white dark:bg-white/10 border border-[#E5E7EB] dark:border-white/15 text-[#0F2A5C] dark:text-white text-[14px] font-semibold hover:border-[#0F2A5C]/40 hover:bg-[#F8FAFC] shadow-[0_1px_3px_rgba(15,42,92,0.04)] transition cursor-pointer"
+          >
             {t('Stock', 'المخزون', 'Stock')}
           </button>
-          <button onClick={() => setActivePage('growth-2027')} className="px-4 py-2.5 rounded-[14px] bg-[#FFF4E8] border border-[#D6E2F0] text-[#0F2A4A] text-[14px] font-semibold hover:brightness-95 transition">
+          <button
+            onClick={() => setActivePage('growth-2027')}
+            className="px-4 py-2.5 rounded-xl bg-[#FFF4EB] border border-[#FFD7B8] text-[#0F2A5C] text-[14px] font-semibold hover:bg-[#FFE9D6] transition cursor-pointer"
+          >
             {t('Pro 2027', 'برو 2027', 'Pro 2027')}
           </button>
         </div>
@@ -344,60 +429,93 @@ export const DashboardPage: React.FC = () => {
 
       {/* Reference HTML BEST SELLER showcase card */}
       {heroProduct && (
-        <div className="mx-card p-4 sm:p-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4 overflow-hidden min-w-0">
+        <div className="bg-white dark:bg-[#0F3A66]/85 rounded-[16px] border border-[#E5E7EB] dark:border-[#1B8FE0] shadow-[0_2px_12px_rgba(15,42,92,0.05)] p-5 sm:p-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4 overflow-hidden min-w-0">
           <div className="space-y-2.5 min-w-0 flex-1">
-            <span className="inline-block px-3 py-1 rounded-full bg-[#FF7A00] text-white text-[12px] font-medium uppercase shadow-sm">
+            <span className="inline-block px-3 py-1 rounded-full bg-[#FF6B00] text-white text-[11px] font-semibold uppercase tracking-wide">
               {t('BEST SELLER', 'الأكثر مبيعًا', 'BEST SELLER')}
             </span>
             <div>
-              <h2 className="text-[18px] font-semibold text-[#0F2A4A] dark:text-white leading-[1.5] text-start break-words">
+              <h2 className="text-[18px] font-bold text-[#0F2A5C] dark:text-white leading-snug text-start break-words">
                 {heroProduct.name}
               </h2>
-              <p className="text-[14px] font-normal text-[#5A6B7A] dark:text-neutral-300 mt-0.5 line-clamp-2 max-w-md">
+              <p className="text-[14px] font-normal text-[#6B7280] dark:text-neutral-300 mt-0.5 line-clamp-2 max-w-md">
                 {getProductDescription(heroProduct, language) || t('Huile moteur premium haute protection — Agadir', 'زيت محرك ممتاز بحماية عالية — أكادير', 'Premium high-protection engine oil — Agadir')}
               </p>
             </div>
             <div className="flex flex-wrap items-center gap-3 pt-1">
               {heroProduct.salePrice > 0 ? (
-                <span className="text-[20px] sm:text-[24px] font-bold tabular-nums text-[#FF7A00] break-words">
+                <span className="text-[22px] sm:text-[26px] font-extrabold tabular-nums text-[#FF6B00] break-words">
                   {formatMAD(heroProduct.salePrice)}{' '}
-                  <span className="text-[12px] font-medium text-[#5A6B7A]">/ {heroProduct.size}</span>
+                  <span className="text-[12px] font-medium text-[#6B7280]">/ {heroProduct.size}</span>
                 </span>
               ) : (
-                <span className="px-3 py-1 rounded-full bg-[#F2F6FC] text-[12px] font-semibold text-[#0F2A4A]">
+                <span className="px-3 py-1 rounded-full bg-[#F3F4F6] text-[12px] font-semibold text-[#0F2A5C]">
                   {heroProduct.size}
                 </span>
               )}
               <button
                 onClick={() => setActivePage('products')}
-                className="px-4 py-1.5 rounded-full bg-[#F2F6FC] dark:bg-white/10 text-[14px] font-semibold text-[#0F2A4A] dark:text-white hover:bg-[#E8EEF8] transition"
+                className="px-4 py-1.5 rounded-xl bg-[#F3F4F6] dark:bg-white/10 text-[13px] font-semibold text-[#0F2A5C] dark:text-white hover:bg-[#E5E7EB] transition cursor-pointer"
               >
                 {t('Voir catalogue', 'عرض الكتالوج', 'View Catalog')}
               </button>
             </div>
           </div>
-          <div className="w-24 h-24 sm:w-32 sm:h-32 shrink-0 self-center sm:self-auto rounded-2xl bg-[#FFFFFF] dark:bg-white/5 border border-[#C7D6EA] dark:border-white/10 overflow-hidden flex items-center justify-center p-2">
+          <div className="w-24 h-24 sm:w-32 sm:h-32 shrink-0 self-center sm:self-auto rounded-2xl bg-[#F8F9FB] dark:bg-white/5 border border-[#E5E7EB] dark:border-white/10 overflow-hidden flex items-center justify-center p-2">
             <ProductImage src={heroProduct.image} alt={heroProduct.name} className="w-full h-full object-contain rounded-xl" />
           </div>
         </div>
       )}
 
-      {/* KPI Grid — every total is clickable for exact breakdown */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5">
+      {/* KPI Grid — 2 rows of 4 equal-height cards */}
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 items-stretch">
         {kpis.map((k, i) => (
           <button
             key={i}
             type="button"
             onClick={k.onClick}
-            className={`text-start mx-card p-4 sm:p-5 flex flex-col justify-between min-w-0 transition cursor-pointer hover:border-[#FF7A00] hover:shadow-[0_10px_24px_-10px_rgba(15,42,74,0.2)] ${ k.accent ? 'bg-[#1A3A7A] text-white border-[#1A3A7A]' : '' }`}
+            className={`text-start h-full min-h-[144px] rounded-[16px] p-5 flex flex-col justify-between min-w-0 transition-all cursor-pointer ${
+              k.accent
+                ? 'bg-[#0F2A5C] border border-[#0F2A5C] text-white shadow-[0_10px_28px_-10px_rgba(15,42,92,0.45)] hover:shadow-[0_14px_32px_-8px_rgba(15,42,92,0.55)] hover:-translate-y-0.5'
+                : 'bg-white dark:bg-[#0F3A66]/85 border border-[#E5E7EB] dark:border-[#1B8FE0]/70 shadow-[0_2px_12px_rgba(15,42,92,0.04)] hover:border-[#FF6B00] hover:shadow-[0_8px_22px_-10px_rgba(15,42,92,0.16)] hover:-translate-y-0.5'
+            }`}
           >
-            <div className={`text-[12px] font-medium uppercase break-words ${k.accent ? 'text-white/80' : 'text-[#5A6B7A] dark:text-white/75'}`}>
-              {k.label}
+            <div className="flex items-start justify-between gap-3 w-full">
+              <div className="min-w-0 flex-1">
+                <div
+                  className={`text-[11px] font-semibold uppercase tracking-[0.04em] leading-snug break-words ${
+                    k.accent ? 'text-white/75' : 'text-[#6B7280] dark:text-white/75'
+                  }`}
+                >
+                  {k.label}
+                </div>
+                <div
+                  className={`text-[26px] xl:text-[29px] font-extrabold tabular-nums tracking-tight leading-tight mt-2.5 break-words ${
+                    k.accent ? 'text-[#FF6B00]' : k.orange ? 'text-[#FF6B00]' : 'text-[#0F2A5C] dark:text-white'
+                  }`}
+                >
+                  {k.value}
+                </div>
+              </div>
+              <div
+                className={`w-10 h-10 rounded-xl shrink-0 flex items-center justify-center ${
+                  k.accent
+                    ? 'bg-white/10 text-[#FF6B00]'
+                    : k.orange
+                    ? 'bg-[#FFF3E8] text-[#FF6B00]'
+                    : 'bg-[#F1F5F9] dark:bg-white/10 text-[#0F2A5C] dark:text-white'
+                }`}
+              >
+                {k.icon}
+              </div>
             </div>
-            <div className={`text-[20px] sm:text-[24px] font-bold tabular-nums mt-2 break-words ${k.accent ? 'text-[#FF7A00]' : k.orange ? 'text-[#FF7A00]' : 'text-[#0F2A4A] dark:text-white'}`}>
-              {k.value}
-            </div>
-            <div className={`text-[12px] font-normal mt-1 break-words ${k.accent ? 'text-white/85' : 'text-[#5A6B7A] dark:text-white/70'}`}>
+            <div
+              className={`text-[12px] font-normal mt-3 pt-2.5 border-t break-words ${
+                k.accent
+                  ? 'border-white/10 text-white/75'
+                  : 'border-[#F3F4F6] dark:border-white/10 text-[#9CA3AF] dark:text-white/70'
+              }`}
+            >
               {k.sub}
             </div>
           </button>
@@ -405,92 +523,189 @@ export const DashboardPage: React.FC = () => {
       </div>
 
       {/* Chart + Target & Alerts */}
-      <div className="grid grid-cols-1 lg:grid-cols-3 gap-5">
-        <div className="mx-card p-4 sm:p-5 lg:col-span-2 min-w-0">
-          <div className="flex flex-wrap items-center justify-between gap-2 mb-4">
+      <div className="grid grid-cols-1 lg:grid-cols-3 gap-5 items-start">
+        <div className="bg-white dark:bg-[#0F3A66]/85 rounded-[16px] border border-[#E5E7EB] dark:border-[#1B8FE0]/70 shadow-[0_2px_12px_rgba(15,42,92,0.04)] p-5 sm:p-6 lg:col-span-2 min-w-0">
+          <div className="flex flex-wrap items-start justify-between gap-3 mb-5">
             <div className="min-w-0">
-              <h2 className="text-[16px] sm:text-[18px] font-semibold text-[#0F2A4A] dark:text-white leading-[1.5] text-start">
+              <h2 className="text-[19px] font-bold text-[#0F2A5C] dark:text-white leading-snug text-start">
                 {t('Comparaison mensuelle (DH)', 'المقارنة الشهرية (د.م)', 'Monthly Comparison (MAD)')}
               </h2>
-              <p className="text-[13px] sm:text-[14px] font-normal text-[#5A6B7A] dark:text-neutral-400">
+              <p className="text-[13px] font-normal text-[#6B7280] dark:text-neutral-300 mt-0.5">
                 {t('Ventes & profit sur 6 mois', 'المبيعات والأرباح خلال 6 أشهر', 'Sales & profit over 6 months')}
               </p>
             </div>
-            <button onClick={() => setActivePage('reports')} className="text-xs font-semibold text-[#1A3A7A] hover:underline shrink-0">
-              {t('Voir rapports', 'عرض التقارير', 'View reports')}
-            </button>
+            <div className="flex flex-wrap items-center gap-4">
+              <div className="flex items-center gap-4 text-[13px] font-semibold text-[#111827] dark:text-white">
+                <span className="inline-flex items-center gap-1.5">
+                  <span className="w-2.5 h-2.5 rounded-full bg-[#0F2A5C] shrink-0" />
+                  {t('Ventes', 'المبيعات', 'Sales')}
+                </span>
+                {canSeeFinance && (
+                  <span className="inline-flex items-center gap-1.5">
+                    <span className="w-2.5 h-2.5 rounded-full bg-[#FF6B00] shrink-0" />
+                    {t('Profit', 'الربح', 'Profit')}
+                  </span>
+                )}
+              </div>
+              <button
+                onClick={() => setActivePage('reports')}
+                className="text-xs font-semibold text-[#0F2A5C] dark:text-white hover:text-[#FF6B00] transition shrink-0 cursor-pointer"
+              >
+                {t('Voir rapports →', 'عرض التقارير ←', 'View reports →')}
+              </button>
+            </div>
           </div>
-          <div className="h-[260px] lg:h-[340px] w-full min-w-0">
+
+          <div className="h-[340px] lg:h-[420px] w-full min-w-0">
             <ResponsiveContainer width="100%" height="100%">
-              <BarChart data={chartData} margin={{ top: 8, right: 8, left: -14, bottom: 0 }}>
-                <CartesianGrid strokeDasharray="3 3" stroke="#E2EAF4" vertical={false} />
-                <XAxis dataKey="month" tick={{ fill: '#777777', fontSize: 11 }} axisLine={false} tickLine={false} />
-                <YAxis width={48} tick={{ fill: '#777777', fontSize: 10 }} axisLine={false} tickLine={false} />
+              <BarChart
+                data={chartData}
+                margin={{ top: 44, right: 16, left: 10, bottom: 10 }}
+                barGap={6}
+                barCategoryGap="18%"
+              >
+                <CartesianGrid strokeDasharray="3 3" stroke="#E5E7EB" vertical={false} />
+                <XAxis
+                  dataKey="month"
+                  tick={{ fill: '#0F2A5C', fontSize: 12, fontWeight: 600 }}
+                  axisLine={{ stroke: '#E5E7EB' }}
+                  tickLine={false}
+                  dy={8}
+                />
+                <YAxis
+                  width={88}
+                  ticks={yTicks}
+                  domain={[0, yTop]}
+                  tickFormatter={(v) => `${Math.round(Number(v)).toLocaleString('fr-FR')} DH`}
+                  tick={{ fill: '#6B7280', fontSize: 11, fontWeight: 500 }}
+                  axisLine={false}
+                  tickLine={false}
+                />
                 <Tooltip
-                  formatter={(v) => formatMAD(Number(v))}
-                  wrapperStyle={{ zIndex: 20, maxWidth: '185px', pointerEvents: 'none' }}
+                  cursor={{ fill: '#F8F9FB' }}
+                  formatter={(value: unknown, name: unknown) => [formatMAD(Number(value)), String(name)]}
+                  labelStyle={{ fontWeight: 700, color: '#0F2A5C', marginBottom: 4 }}
+                  itemStyle={{ fontWeight: 600, fontSize: 13 }}
+                  wrapperStyle={{ zIndex: 20, pointerEvents: 'none' }}
                   contentStyle={{
                     borderRadius: 12,
-                    padding: '8px 10px',
-                    fontSize: 12,
-                    border: '1px solid #D6E2F0',
-                    boxShadow: '0 8px 20px -8px rgba(0,0,0,0.12)',
-                    whiteSpace: 'normal',
+                    padding: '10px 14px',
+                    fontSize: 13,
+                    border: '1px solid #E5E7EB',
+                    boxShadow: '0 10px 28px -8px rgba(15,42,92,0.18)',
+                    backgroundColor: '#FFFFFF',
                   }}
                 />
-                <Bar dataKey="ventes" name={t('Ventes', 'المبيعات', 'Sales')} fill="#1A3A7A" radius={[8, 8, 0, 0]} />
-                {canSeeFinance && <Bar dataKey="profit" name={t('Profit', 'الربح', 'Profit')} fill="#FF7A00" radius={[8, 8, 0, 0]} />}
+                <Bar
+                  dataKey="ventes"
+                  name={t('Ventes', 'المبيعات', 'Sales')}
+                  fill="#0F2A5C"
+                  radius={[8, 8, 0, 0]}
+                  maxBarSize={44}
+                >
+                  <LabelList dataKey="ventes" content={renderBarValueLabel('#0F2A5C')} />
+                </Bar>
+                {canSeeFinance && (
+                  <Bar
+                    dataKey="profit"
+                    name={t('Profit', 'الربح', 'Profit')}
+                    fill="#FF6B00"
+                    radius={[8, 8, 0, 0]}
+                    maxBarSize={44}
+                  >
+                    <LabelList dataKey="profit" content={renderBarValueLabel('#C2410C')} />
+                  </Bar>
+                )}
               </BarChart>
             </ResponsiveContainer>
           </div>
         </div>
 
         <div className="space-y-4">
-          <div className="mx-card p-5">
-            <h2 className="text-[18px] font-semibold text-[#0F2A4A] dark:text-white leading-[1.5] text-start">
-              {t('Objectif du mois', 'هدف الشهر', 'Monthly Target')}
-            </h2>
-            <div className="mt-3 flex items-baseline justify-between">
-              <span className="text-[24px] font-bold tabular-nums text-[#000000] dark:text-white">{targetPct}%</span>
-              <span className="text-xs text-[#64748B] tabular-nums">
+          {/* Objectif du mois */}
+          <div className="bg-white dark:bg-[#0F3A66]/85 rounded-[16px] border border-[#E5E7EB] dark:border-[#1B8FE0]/70 shadow-[0_2px_12px_rgba(15,42,92,0.04)] p-5 sm:p-6">
+            <div className="flex items-start justify-between gap-2">
+              <h2 className="text-[18px] font-bold text-[#0F2A5C] dark:text-white leading-snug text-start">
+                {t('Objectif du mois', 'هدف الشهر', 'Monthly Target')}
+              </h2>
+              <span className="text-[12px] font-medium text-[#6B7280] tabular-nums">
                 {monthlyTarget ? `${formatMAD(monthlyTarget.achieved)} / ${formatMAD(monthlyTarget.goal)}` : '—'}
               </span>
             </div>
-            <div className="w-full h-2.5 bg-[#E8EEF8] rounded-full overflow-hidden mt-2.5">
-              <div className="h-full rounded-full bg-gradient-to-r from-[#1A3A7A] to-[#FF7A00]" style={{ width: `${targetPct}%` }} />
+
+            <div className="relative w-full h-10 bg-[#EEF2F7] dark:bg-white/10 rounded-full overflow-hidden mt-4">
+              <div
+                className="h-full rounded-full bg-[#FF6B00] transition-all duration-500"
+                style={{ width: `${targetPct}%` }}
+              />
+              <span
+                className={`absolute inset-0 flex items-center justify-center text-[15px] font-extrabold tabular-nums ${
+                  targetPct >= 52 ? 'text-white' : 'text-[#0F2A5C] dark:text-white'
+                }`}
+              >
+                {targetPct}%
+              </span>
             </div>
-            <button onClick={() => setActivePage('targets')} className="mt-3 text-xs font-semibold text-[#1A3A7A] hover:underline">
+
+            <button
+              onClick={() => setActivePage('targets')}
+              className="mt-4 text-xs font-semibold text-[#0F2A5C] dark:text-white hover:text-[#FF6B00] transition cursor-pointer"
+            >
               {t('Ouvrir les objectifs →', 'فتح الأهداف ←', 'Open targets →')}
             </button>
           </div>
 
-          <div className="mx-card p-5">
-            <div className="flex items-center justify-between mb-3">
-              <h2 className="text-[18px] font-semibold text-[#0F2A4A] dark:text-white leading-[1.5] text-start">
+          {/* Alertes stock */}
+          <div className="bg-white dark:bg-[#0F3A66]/85 rounded-[16px] border border-[#E5E7EB] dark:border-[#1B8FE0]/70 shadow-[0_2px_12px_rgba(15,42,92,0.04)] p-5 sm:p-6">
+            <div className="flex items-center justify-between mb-4">
+              <h2 className="text-[18px] font-bold text-[#0F2A5C] dark:text-white leading-snug text-start">
                 {t('Alertes stock', 'تنبيهات المخزون', 'Stock Alerts')}
               </h2>
-              <span className="text-xs font-semibold text-[#1A3A7A]">{nearOut.length}</span>
+              <span
+                className={`px-2.5 py-0.5 rounded-full text-xs font-bold tabular-nums ${
+                  nearOut.length === 0
+                    ? 'bg-[#ECFDF5] text-[#15803D]'
+                    : 'bg-[#FFF3E8] text-[#FF6B00]'
+                }`}
+              >
+                {nearOut.length}
+              </span>
             </div>
-            <div className="space-y-2.5">
-              {nearOut.slice(0, 4).map((p) => {
-                const lvl = getStockLevel(p);
-                return (
-                  <div key={p.id} className="flex items-center justify-between text-xs pb-2 border-b border-[#F2F6FC] last:border-0 last:pb-0">
-                    <div className="min-w-0 pe-2">
-                      <div className="font-semibold text-[#0F172A] dark:text-white truncate">{p.name} ({p.size})</div>
-                      <div className="text-[#64748B]">
-                        {lvl.color === 'red'
-                          ? t('Non disponible sur Site 1', 'غير متوفر في الموقع 1', 'Unavailable on Website')
-                          : t('Sous le seuil minimal', 'أقل من الحد الأدنى', 'Below minimum threshold')}
+
+            {nearOut.length === 0 ? (
+              <div className="flex items-center gap-3 p-4 rounded-xl bg-[#ECFDF5] border border-[#BBF7D0] text-[#15803D]">
+                <CheckCircle2 className="w-6 h-6 shrink-0" />
+                <span className="text-[14px] font-bold">
+                  {t('Aucune alerte - Stock OK', 'لا توجد تنبيهات - المخزون جيد', 'No alerts - Stock OK')}
+                </span>
+              </div>
+            ) : (
+              <div className="space-y-2.5">
+                {nearOut.slice(0, 4).map((p) => {
+                  const lvl = getStockLevel(p);
+                  return (
+                    <div
+                      key={p.id}
+                      className="flex items-center justify-between text-xs pb-2.5 border-b border-[#F3F4F6] last:border-0 last:pb-0"
+                    >
+                      <div className="min-w-0 pe-2">
+                        <div className="font-semibold text-[#0F2A5C] dark:text-white truncate">
+                          {p.name} ({p.size})
+                        </div>
+                        <div className="text-[#6B7280] mt-0.5">
+                          {lvl.color === 'red'
+                            ? t('Non disponible sur Site 1', 'غير متوفر في الموقع 1', 'Unavailable on Website')
+                            : t('Sous le seuil minimal', 'أقل من الحد الأدنى', 'Below minimum threshold')}
+                        </div>
                       </div>
+                      <span className="font-bold tabular-nums shrink-0 text-[#FF6B00]">
+                        {lvl.total} {unitShort}
+                      </span>
                     </div>
-                    <span className="font-bold tabular-nums shrink-0 text-[#FF7A00]">
-                      {lvl.total} {unitShort}
-                    </span>
-                  </div>
-                );
-              })}
-            </div>
+                  );
+                })}
+              </div>
+            )}
           </div>
         </div>
       </div>
@@ -1449,10 +1664,34 @@ export const ProductsPage: React.FC = () => {
 
       {/* Cards Grid */}
       {filtered.length === 0 ? (
-        <div className="bg-white rounded-[18px] border border-[#E8ECF1] py-16 px-6 text-center shadow-[0_4px_20px_-8px_rgba(15,42,74,0.08)]">
+        <div className="bg-white rounded-[18px] border border-[#E8ECF1] py-16 px-6 text-center shadow-[0_4px_20px_-8px_rgba(15,42,74,0.08)] space-y-4">
           <div className="text-[16px] font-semibold text-[#0F2A4A]">
-            {t('Aucun produit trouvé', 'لم يتم العثور على أي منتج', 'No products found')}
+            {state.products.length === 0
+              ? t(
+                  'Aucun produit - Ajoute ton premier produit',
+                  'لا يوجد أي منتج - أضف أول منتج لك',
+                  'No products - Add your first product'
+                )
+              : t('Aucun produit trouvé', 'لم يتم العثور على أي منتج', 'No products found')}
           </div>
+          {state.products.length === 0 && canCreateProduct && (
+            <button
+              type="button"
+              onClick={() =>
+                setEditing({
+                  size: '5L',
+                  status: 'Affiché',
+                  category: 'Huile Moteur',
+                  purchasePrice: 0,
+                  salePrice: 0,
+                })
+              }
+              className="mx-btn-primary px-5 py-2.5 text-sm font-bold inline-flex items-center gap-2 cursor-pointer"
+            >
+              <Plus className="w-4 h-4" />
+              <span>{t('Ajouter un produit', 'إضافة منتج', 'Add product')}</span>
+            </button>
+          )}
         </div>
       ) : (
         <div className={`grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4 sm:gap-6 ${selectedProducts.length > 0 ? 'pb-24' : ''}`}>

@@ -1,6 +1,6 @@
 import { PageId, TaskPermissionKey, UserAccount, UserRole } from '../types';
 
-export const ROLES_STORAGE_KEY = 'motorxia_erp_roles_permissions_v3';
+export const ROLES_STORAGE_KEY = 'motorxia_erp_roles_permissions_v4';
 export const ROLES_UPDATED_EVENT = 'mx-roles-updated';
 
 export type PermAction = 'view' | 'create' | 'edit' | 'delete' | 'export';
@@ -144,41 +144,54 @@ export function buildDefaultPermissions(): Record<string, Record<string, ModuleP
   // 1. Propriétaire - PIN 1111 - TOUT COCHÉ
   const owner = buildFullModuleMap();
 
-  // 2. Secrétaire - PIN 2222 - BUREAU SEULEMENT
+  // 2. Secrétaire - PIN 2222 - BUREAU & VENTES
   const secretary = buildEmptyModuleMap();
   secretary.dashboard = { view: true, create: false, edit: false, delete: false, export: false };
   secretary.sales = { view: true, create: true, edit: true, delete: false, export: true };
   secretary.clients = { view: true, create: true, edit: true, delete: false, export: true };
-  secretary.products = { view: true, create: false, edit: false, delete: false, export: false };
+  secretary.products = { view: true, create: true, edit: true, delete: false, export: false };
+  secretary.stock = { view: true, create: true, edit: true, delete: false, export: false };
+  secretary.orders = { view: true, create: true, edit: true, delete: false, export: false };
   secretary.documents = { view: true, create: true, edit: false, delete: false, export: true };
   secretary.printing = { view: true, create: false, edit: false, delete: false, export: true };
   secretary.notifications = { view: true, create: false, edit: false, delete: false, export: false };
 
-  // 3. Commercial / Vente - PIN 3333 - VENTE SEULEMENT
+  // 3. Commercial / Vente - PIN 3333 - VENTE & STOCK PARTAGÉ
   const commercial = buildEmptyModuleMap();
   commercial.dashboard = { view: true, create: false, edit: false, delete: false, export: false };
-  commercial.products = { view: true, create: false, edit: false, delete: false, export: false };
+  commercial.products = { view: true, create: true, edit: true, delete: false, export: false };
+  commercial.stock = { view: true, create: true, edit: true, delete: false, export: false };
   commercial.clients = { view: true, create: true, edit: true, delete: false, export: false };
   commercial.sales = { view: true, create: true, edit: true, delete: false, export: false };
+  commercial.orders = { view: true, create: true, edit: true, delete: false, export: false };
+  commercial.documents = { view: true, create: true, edit: false, delete: false, export: false };
   commercial.targets = { view: true, create: false, edit: false, delete: false, export: false };
+  commercial.notifications = { view: true, create: false, edit: false, delete: false, export: false };
 
-  // 4. Chauffeur - PIN 4444 - LIVRAISONS SEULEMENT
+  // 4. Chauffeur - PIN 4444 - LIVRAISONS & VENTES
   const driver = buildEmptyModuleMap();
   driver.dashboard = { view: true, create: false, edit: false, delete: false, export: false };
+  driver.products = { view: true, create: true, edit: true, delete: false, export: false };
+  driver.stock = { view: true, create: true, edit: true, delete: false, export: false };
+  driver.sales = { view: true, create: true, edit: true, delete: false, export: false };
   driver.deliveries = { view: true, create: false, edit: true, delete: false, export: false };
   driver.clients = { view: true, create: false, edit: false, delete: false, export: false };
+  driver.notifications = { view: true, create: false, edit: false, delete: false, export: false };
 
-  // 5. Magasinier - PIN 5555 - STOCK / MAGASIN SEULEMENT
+  // 5. Magasinier - PIN 5555 - STOCK / PRODUITS / VENTES
   const warehouse = buildEmptyModuleMap();
   warehouse.dashboard = { view: true, create: false, edit: false, delete: false, export: false };
   warehouse.products = { view: true, create: true, edit: true, delete: false, export: false };
   warehouse.stock = { view: true, create: true, edit: true, delete: false, export: false };
+  warehouse.sales = { view: true, create: true, edit: true, delete: false, export: false };
   warehouse.notifications = { view: true, create: false, edit: false, delete: false, export: false };
 
-  // 6. Gardien - PIN 6666 - SURVEILLANCE SEULEMENT
+  // 6. Employé polyvalent / Gardien - PIN 6666 - STOCK & VENTES PARTAGÉ
   const worker = buildEmptyModuleMap();
   worker.dashboard = { view: true, create: false, edit: false, delete: false, export: false };
-  worker.stock = { view: true, create: false, edit: false, delete: false, export: false };
+  worker.products = { view: true, create: true, edit: true, delete: false, export: false };
+  worker.stock = { view: true, create: true, edit: true, delete: false, export: false };
+  worker.sales = { view: true, create: true, edit: true, delete: false, export: false };
   worker.notifications = { view: true, create: false, edit: false, delete: false, export: false };
 
   return {
@@ -365,6 +378,10 @@ export function canRoleViewPage(
   if (!user || user.blocked) return false;
   const roleDef = resolveRoleForUser(user, store);
   if (roleDef.isOwner) return true;
+  // Employees management is strictly Admin only
+  if (page === 'workers' || page === 'attendance' || page === 'security' || page === 'settings' || page === 'backup') {
+    return false;
+  }
   const perms = getPermissionsForRole(roleDef.id, store);
   const moduleId = PAGE_TO_MODULE[page];
   if (!moduleId) return false;
@@ -441,7 +458,6 @@ export function canSeeSalePrice(user: UserAccount | null | undefined, store: Sto
   if (!user || user.blocked) return false;
   const role = resolveRoleForUser(user, store);
   if (role.isOwner) return true;
-  if (role.id === 'warehouse' || role.id === 'driver' || role.id === 'worker') return false;
   return true;
 }
 

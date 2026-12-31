@@ -1031,8 +1031,10 @@ export const StockPage: React.FC = () => {
             {/* Product List */}
             <div className="max-h-[440px] overflow-y-auto divide-y divide-[#EEF1F5] dark:divide-white/10 pr-1">
               {filteredInventory.length === 0 ? (
-                <div className="py-12 text-center text-sm text-[#64748B]">
-                  Aucun produit trouvé
+                <div className="py-12 text-center text-sm font-semibold text-[#64748B]">
+                  {state.products.length === 0
+                    ? 'Aucun produit - Ajoute ton premier produit'
+                    : 'Aucun produit trouvé'}
                 </div>
               ) : (
                 filteredInventory.map((p) => {

@@ -459,7 +459,11 @@ const ErpShell: React.FC = () => {
   );
 
   return (
-    <div className="relative min-h-screen w-full max-w-full overflow-x-hidden mx-canvas flex">
+    <div
+      className={`relative min-h-screen w-full max-w-full overflow-x-hidden mx-canvas flex ${
+        activePage === 'dashboard' ? 'bg-[#F8F9FB] dark:bg-transparent' : ''
+      }`}
+    >
       <MoroccanSidePattern />
 
       {/* Corporate White Top Header Bar — fixed 64px mobile / 72px desktop, white #FFFFFF, soft shadow, always on top */}

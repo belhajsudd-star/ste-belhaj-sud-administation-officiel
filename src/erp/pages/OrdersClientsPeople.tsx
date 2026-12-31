@@ -17,6 +17,10 @@ import {
   Eye,
   Search,
   Printer,
+  KeyRound,
+  Copy,
+  Check,
+  ShieldCheck,
 } from 'lucide-react';
 import { useApp } from '../store';
 import {
@@ -27,6 +31,7 @@ import {
   Client,
   ClientPaymentPreference,
   ClientType,
+  EmployeeAccess,
   Order,
   OrderStatus,
   Worker,
@@ -814,8 +819,124 @@ export const WorkersPage: React.FC = () => {
     showToast,
     t,
     language,
+    employeeCodes,
+    nextEmployeeCode,
+    createEmployeeAccess,
+    updateEmployeeAccess,
+    deleteEmployeeAccess,
   } = useApp();
   const canMarkAttendance = canDo('attendance');
+
+  const [empName, setEmpName] = useState('');
+  const [empEmail, setEmpEmail] = useState('');
+  const [empCode, setEmpCode] = useState('');
+  const [empCreating, setEmpCreating] = useState(false);
+  const [empError, setEmpError] = useState('');
+  const [copiedCodeId, setCopiedCodeId] = useState<string | null>(null);
+  const [confirmDeleteAccess, setConfirmDeleteAccess] = useState<EmployeeAccess | null>(null);
+  const [editingAccess, setEditingAccess] = useState<EmployeeAccess | null>(null);
+  const [editEmpName, setEditEmpName] = useState('');
+  const [editEmpEmail, setEditEmpEmail] = useState('');
+  const [editEmpCode, setEditEmpCode] = useState('');
+  const [editEmpRole, setEditEmpRole] = useState<EmployeeAccess['role']>('commercial');
+  const [editEmpError, setEditEmpError] = useState('');
+  const [editEmpSaving, setEditEmpSaving] = useState(false);
+
+  const employeeRoleLabel = (role: EmployeeAccess['role']) => {
+    switch (role) {
+      case 'secretary':
+        return t('Secrétaire', 'سكرتيرة', 'Secretary');
+      case 'commercial':
+        return t('Commercial', 'تجاري', 'Sales');
+      case 'driver':
+        return t('Chauffeur', 'سائق', 'Driver');
+      case 'warehouse':
+        return t('Magasinier', 'أمين المخزن', 'Warehouse');
+      default:
+        return t('Gardien', 'حارس', 'Guard');
+    }
+  };
+
+  const openEditAccess = (item: EmployeeAccess) => {
+    setEditingAccess(item);
+    setEditEmpName(item.name);
+    setEditEmpEmail(item.email || '');
+    setEditEmpCode(item.code);
+    setEditEmpRole(item.role);
+    setEditEmpError('');
+  };
+
+  const handleSaveEditAccess = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editingAccess || !requireOwner()) return;
+    setEditEmpError('');
+    const cleanName = editEmpName.trim();
+    const cleanCode = editEmpCode.trim().toUpperCase();
+    if (cleanName.length < 2) {
+      setEditEmpError(t('Entrez le nom de l’employé.', 'أدخل اسم الموظف.', 'Enter the employee name.'));
+      return;
+    }
+    if (cleanCode.length < 2) {
+      setEditEmpError(t('Entrez le code employé (ex: EMP-001).', 'أدخل رمز الموظف (مثال: EMP-001).', 'Enter the employee code (e.g. EMP-001).'));
+      return;
+    }
+    setEditEmpSaving(true);
+    const res = await updateEmployeeAccess(editingAccess.id, {
+      name: cleanName,
+      email: editEmpEmail.trim() || undefined,
+      code: cleanCode,
+      role: editEmpRole,
+    });
+    setEditEmpSaving(false);
+    if (!res.ok) {
+      setEditEmpError(res.error || 'Erreur lors de la modification.');
+      return;
+    }
+    setEditingAccess(null);
+  };
+
+  const handleCreateEmployeeCode = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!requireOwner()) return;
+    setEmpError('');
+    const cleanName = empName.trim();
+    if (cleanName.length < 2) {
+      setEmpError(t('Entrez le nom de l’employé.', 'أدخل اسم الموظف.', 'Enter the employee name.'));
+      return;
+    }
+    setEmpCreating(true);
+    const res = await createEmployeeAccess({
+      name: cleanName,
+      email: empEmail.trim() || undefined,
+      code: empCode.trim().toUpperCase() || undefined,
+      role: 'commercial',
+    });
+    setEmpCreating(false);
+    if (!res.ok) {
+      setEmpError(res.error || 'Erreur création du code.');
+      return;
+    }
+    setEmpName('');
+    setEmpEmail('');
+    setEmpCode('');
+  };
+
+  const handleCopyEmpCode = (item: EmployeeAccess) => {
+    if (navigator.clipboard) {
+      navigator.clipboard.writeText(item.code).catch(() => {});
+    }
+    setCopiedCodeId(item.id);
+    showToast(t(`Code ${item.code} copié`, `تم نسخ الرمز ${item.code}`, `Code ${item.code} copied`), 'info');
+    window.setTimeout(() => {
+      setCopiedCodeId((prev) => (prev === item.id ? null : prev));
+    }, 1800);
+  };
+
+  const handleConfirmDeleteAccess = async () => {
+    if (!confirmDeleteAccess) return;
+    await deleteEmployeeAccess(confirmDeleteAccess.id);
+    setConfirmDeleteAccess(null);
+  };
 
   const [search, setSearch] = useState('');
   const [roleFilter, setRoleFilter] = useState<'ALL' | WorkerType>('ALL');
@@ -1193,10 +1314,326 @@ export const WorkersPage: React.FC = () => {
         )}
       </div>
 
-      {!isOwner && (
+      {!isOwner ? (
         <div className="mx-card px-4 py-3 bg-[#FFF4E8] border border-[#FF7A00]/35 text-xs font-semibold text-[#0F2A4A] flex items-center gap-2">
           <Lock className="w-4 h-4 text-[#FF7A00] shrink-0" />
-          <span>{t('Seul le Propriétaire peut modifier.', 'المالك فقط يمكنه التعديل.', 'Only the Owner can edit.')}</span>
+          <span>{t('Accès réservé à l’Admin seulement.', 'الوصول مخصص للإدارة فقط.', 'Admin access only.')}</span>
+        </div>
+      ) : (
+        <div className="mx-card p-5 sm:p-6 space-y-5 border-[#D6E2F0]">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-center gap-3">
+              <div className="w-10 h-10 rounded-xl bg-[#1A3A7A] text-white flex items-center justify-center shrink-0">
+                <KeyRound className="w-5 h-5" />
+              </div>
+              <div>
+                <h2 className="text-[16px] font-bold text-[#0F2A4A] dark:text-white leading-tight">
+                  {t('Codes d’accès Employés (Admin seulement)', 'رموز دخول الموظفين (الإدارة فقط)', 'Employee Access Codes (Admin only)')}
+                </h2>
+                <p className="text-xs text-[#64748B] dark:text-neutral-300 mt-0.5">
+                  {t(
+                    'Créez un employé avec un code auto. Supprimer un code bloque immédiatement son accès.',
+                    'أنشئ موظفًا برمز تلقائي. حذف الرمز يمنعه فورًا من الدخول.',
+                    'Create an employee with an auto code. Deleting a code immediately revokes access.'
+                  )}
+                </p>
+              </div>
+            </div>
+            <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-[#F2F6FC] border border-[#D6E2F0] text-xs font-bold text-[#1A3A7A]">
+              <ShieldCheck className="w-3.5 h-3.5 text-[#FF7A00]" />
+              {t('Prochain code', 'الرمز القادم', 'Next code')}: <span className="text-[#FF7A00] tabular-nums">{nextEmployeeCode}</span>
+            </span>
+          </div>
+
+          <form onSubmit={handleCreateEmployeeCode} className="grid grid-cols-1 md:grid-cols-12 gap-3 items-end">
+            <div className="md:col-span-3">
+              <label className="block text-[11px] font-semibold text-[#1A3A7A] dark:text-slate-200 uppercase mb-1.5">
+                {t('Nom employé', 'اسم الموظف', 'Employee name')}
+              </label>
+              <input
+                type="text"
+                value={empName}
+                onChange={(e) => {
+                  setEmpError('');
+                  setEmpName(e.target.value);
+                }}
+                placeholder="Ahmed"
+                className="mx-input w-full px-3.5 py-2.5 text-sm"
+              />
+            </div>
+
+            <div className="md:col-span-4">
+              <label className="block text-[11px] font-semibold text-[#1A3A7A] dark:text-slate-200 uppercase mb-1.5">
+                {t('Email employé', 'بريد الموظف', 'Employee email')}
+              </label>
+              <input
+                type="email"
+                value={empEmail}
+                onChange={(e) => {
+                  setEmpError('');
+                  setEmpEmail(e.target.value);
+                }}
+                placeholder="ahmed@gmail.com"
+                dir="ltr"
+                className="mx-input w-full px-3.5 py-2.5 text-sm"
+              />
+            </div>
+
+            <div className="md:col-span-2">
+              <label className="block text-[11px] font-semibold text-[#1A3A7A] dark:text-slate-200 uppercase mb-1.5">
+                {t('Code employé', 'رمز الموظف', 'Employee code')}
+              </label>
+              <input
+                type="text"
+                value={empCode}
+                onChange={(e) => {
+                  setEmpError('');
+                  setEmpCode(e.target.value.toUpperCase());
+                }}
+                placeholder={nextEmployeeCode || 'EMP-001'}
+                dir="ltr"
+                className="mx-input w-full px-3.5 py-2.5 text-sm font-bold text-[#1A3A7A] text-center tabular-nums"
+              />
+            </div>
+
+            <div className="md:col-span-3">
+              <button
+                type="submit"
+                disabled={empCreating}
+                className="w-full mx-btn-primary py-2.5 px-3 text-sm font-bold inline-flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-60 whitespace-nowrap"
+              >
+                <Plus className="w-4 h-4 shrink-0" />
+                <span>{empCreating ? '...' : t('Ajouter Employé', 'إضافة موظف', 'Add Employee')}</span>
+              </button>
+            </div>
+          </form>
+
+          {empError && (
+            <p className="text-xs text-[#C2410C] font-semibold bg-[#FFF4E8] border border-[#FF7A00]/35 rounded-xl px-3.5 py-2">
+              {empError}
+            </p>
+          )}
+
+          {employeeCodes.length === 0 ? (
+            <div className="rounded-2xl border border-dashed border-[#D6E2F0] bg-[#F8FAFD] dark:bg-white/5 py-7 px-4 text-center text-xs font-medium text-[#64748B]">
+              {t(
+                'Aucun code employé actif. Créez votre premier employé ci-dessus (EMP-001).',
+                'لا يوجد أي رمز موظف نشط حاليًا. أنشئ أول موظف أعلاه (EMP-001).',
+                'No active employee codes yet. Create your first employee above (EMP-001).'
+              )}
+            </div>
+          ) : (
+            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
+              {employeeCodes.map((item) => (
+                <div
+                  key={item.id}
+                  className="p-3.5 rounded-2xl bg-[#F8FAFD] dark:bg-white/5 border border-[#E2EAF4] dark:border-white/10 flex items-center justify-between gap-3"
+                >
+                  <div className="min-w-0 flex-1">
+                    <div className="flex items-center gap-2 flex-wrap">
+                      <span className="px-2.5 py-0.5 rounded-lg bg-[#1A3A7A] text-white text-xs font-bold tabular-nums shrink-0">
+                        {item.code}
+                      </span>
+                      <span className="text-sm font-bold text-[#0F2A4A] dark:text-white truncate">
+                        {item.name}
+                      </span>
+                      <span className="px-2 py-0.5 rounded-full bg-[#FFF4E8] text-[#C2410C] border border-[#FF7A00]/30 text-[10px] font-bold shrink-0">
+                        {employeeRoleLabel(item.role)}
+                      </span>
+                    </div>
+                    {item.email && (
+                      <div className="text-xs text-[#64748B] truncate mt-1" dir="ltr">
+                        {item.email}
+                      </div>
+                    )}
+                  </div>
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => handleCopyEmpCode(item)}
+                      title={t('Copier le code', 'نسخ الرمز', 'Copy code')}
+                      className="p-2 rounded-xl bg-white dark:bg-white/10 border border-[#D6E2F0] hover:border-[#FF7A00] text-[#1A3A7A] dark:text-white hover:text-[#FF7A00] transition-colors cursor-pointer"
+                    >
+                      {copiedCodeId === item.id ? (
+                        <Check className="w-3.5 h-3.5 text-emerald-600" />
+                      ) : (
+                        <Copy className="w-3.5 h-3.5" />
+                      )}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => openEditAccess(item)}
+                      title={t('Modifier Nom / Email / Code', 'تعديل الاسم / البريد / الرمز', 'Edit Name / Email / Code')}
+                      className="p-2 rounded-xl bg-[#FF7A00]/10 hover:bg-[#FF7A00] text-[#FF7A00] hover:text-white transition-colors cursor-pointer"
+                    >
+                      <Edit3 className="w-3.5 h-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setConfirmDeleteAccess(item)}
+                      title={t('Supprimer ce code', 'حذف هذا الرمز', 'Delete code')}
+                      className="p-2 rounded-xl bg-red-50 hover:bg-red-600 text-red-600 hover:text-white transition-colors cursor-pointer"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+
+          {editingAccess && (
+            <ModalPortal onClose={() => setEditingAccess(null)}>
+              <div className="fixed inset-0 z-[120] bg-[#0F2A4A]/60 backdrop-blur-xs flex items-center justify-center p-4">
+                <form
+                  onSubmit={handleSaveEditAccess}
+                  className="bg-white rounded-[20px] border border-[#E2EAF4] max-w-md w-full p-6 space-y-4 shadow-2xl"
+                >
+                  <div className="flex items-start justify-between gap-3">
+                    <h3 className="text-lg font-bold text-[#0F2A4A]">
+                      {t('Modifier l’accès employé', 'تعديل بيانات دخول الموظف', 'Edit employee access')}
+                    </h3>
+                    <ModalCloseButton onClick={() => setEditingAccess(null)} />
+                  </div>
+
+                  <div className="space-y-3">
+                    <div>
+                      <label className="block text-xs font-semibold text-[#1A3A7A] uppercase mb-1.5">
+                        {t('Nom employé', 'اسم الموظف', 'Employee name')}
+                      </label>
+                      <input
+                        type="text"
+                        value={editEmpName}
+                        onChange={(e) => {
+                          setEditEmpError('');
+                          setEditEmpName(e.target.value);
+                        }}
+                        placeholder="Ahmed"
+                        className="mx-input w-full px-3.5 py-2.5 text-sm"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs font-semibold text-[#1A3A7A] uppercase mb-1.5">
+                        {t('Email employé', 'بريد الموظف', 'Employee email')}
+                      </label>
+                      <input
+                        type="email"
+                        value={editEmpEmail}
+                        onChange={(e) => {
+                          setEditEmpError('');
+                          setEditEmpEmail(e.target.value);
+                        }}
+                        placeholder="ahmed@gmail.com"
+                        dir="ltr"
+                        className="mx-input w-full px-3.5 py-2.5 text-sm"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs font-semibold text-[#1A3A7A] uppercase mb-1.5">
+                        {t('Code employé', 'رمز الموظف', 'Employee code')}
+                      </label>
+                      <input
+                        type="text"
+                        value={editEmpCode}
+                        onChange={(e) => {
+                          setEditEmpError('');
+                          setEditEmpCode(e.target.value.toUpperCase());
+                        }}
+                        placeholder="EMP-001"
+                        dir="ltr"
+                        className="mx-input w-full px-3.5 py-2.5 text-sm font-bold text-[#1A3A7A] tabular-nums"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs font-semibold text-[#1A3A7A] uppercase mb-1.5">
+                        {t('Rôle', 'الدور', 'Role')}
+                      </label>
+                      <select
+                        value={editEmpRole}
+                        onChange={(e) => setEditEmpRole(e.target.value as EmployeeAccess['role'])}
+                        className="mx-input w-full px-3.5 py-2.5 text-sm"
+                      >
+                        <option value="secretary">{t('Secrétaire', 'سكرتيرة', 'Secretary')}</option>
+                        <option value="commercial">{t('Commercial / Vente', 'تجاري / مبيعات', 'Commercial / Sales')}</option>
+                        <option value="driver">{t('Chauffeur', 'سائق', 'Driver')}</option>
+                        <option value="warehouse">{t('Magasinier', 'أمين المخزن', 'Warehouse')}</option>
+                        <option value="worker">{t('Gardien', 'حارس', 'Guard')}</option>
+                      </select>
+                    </div>
+                  </div>
+
+                  <p className="text-xs text-[#64748B] leading-relaxed">
+                    {t(
+                      'Si vous changez l’Email ou le Code, l’ancien ne fonctionnera plus et le nouveau sera actif immédiatement.',
+                      'عند تغيير البريد أو الرمز يتوقف القديم فورًا ويعمل الجديد مباشرة.',
+                      'If you change the Email or Code, the old one stops working and the new one works immediately.'
+                    )}
+                  </p>
+
+                  {editEmpError && (
+                    <p className="text-xs text-[#C2410C] font-semibold bg-[#FFF4E8] border border-[#FF7A00]/35 rounded-xl px-3.5 py-2">
+                      {editEmpError}
+                    </p>
+                  )}
+
+                  <div className="flex items-center justify-end gap-2.5 pt-2">
+                    <button
+                      type="button"
+                      onClick={() => setEditingAccess(null)}
+                      className="px-4 py-2.5 rounded-xl bg-[#F2F6FC] text-[#1A3A7A] text-sm font-semibold hover:bg-[#E2EAF4] cursor-pointer"
+                    >
+                      {t('Annuler', 'إلغاء', 'Cancel')}
+                    </button>
+                    <button
+                      type="submit"
+                      disabled={editEmpSaving}
+                      className="mx-btn-primary px-5 py-2.5 text-sm font-bold cursor-pointer disabled:opacity-60"
+                    >
+                      {editEmpSaving ? '...' : t('Enregistrer', 'حفظ', 'Save')}
+                    </button>
+                  </div>
+                </form>
+              </div>
+            </ModalPortal>
+          )}
+
+          {confirmDeleteAccess && (
+            <ModalPortal onClose={() => setConfirmDeleteAccess(null)}>
+              <div className="fixed inset-0 z-[120] bg-[#0F2A4A]/60 backdrop-blur-xs flex items-center justify-center p-4">
+                <div className="bg-white rounded-[20px] border border-[#E2EAF4] max-w-md w-full p-6 space-y-4 shadow-2xl">
+                  <div className="flex items-start justify-between gap-3">
+                    <h3 className="text-lg font-bold text-[#0F2A4A]">
+                      {t('Supprimer ce code employé ?', 'حذف رمز الموظف؟', 'Delete employee code?')}
+                    </h3>
+                    <ModalCloseButton onClick={() => setConfirmDeleteAccess(null)} />
+                  </div>
+                  <p className="text-sm text-[#5A6B7A] leading-relaxed">
+                    {t(
+                      `Voulez-vous supprimer le code ${confirmDeleteAccess.code} (${confirmDeleteAccess.name}) ? Cet employé ne pourra plus se connecter immédiatement.`,
+                      `هل تريد حذف الرمز ${confirmDeleteAccess.code} (${confirmDeleteAccess.name})؟ لن يتمكن من الدخول فورًا.`,
+                      `Delete code ${confirmDeleteAccess.code} (${confirmDeleteAccess.name})? This employee will immediately lose access.`
+                    )}
+                  </p>
+                  <div className="flex items-center justify-end gap-2.5 pt-2">
+                    <button
+                      type="button"
+                      onClick={() => setConfirmDeleteAccess(null)}
+                      className="px-4 py-2.5 rounded-xl bg-[#F2F6FC] text-[#1A3A7A] text-sm font-semibold hover:bg-[#E2EAF4] cursor-pointer"
+                    >
+                      {t('Annuler', 'إلغاء', 'Cancel')}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleConfirmDeleteAccess}
+                      className="px-4 py-2.5 rounded-xl bg-red-600 hover:bg-red-700 text-white text-sm font-bold cursor-pointer"
+                    >
+                      {t('Supprimer', 'حذف', 'Delete')}
+                    </button>
+                  </div>
+                </div>
+              </div>
+            </ModalPortal>
+          )}
         </div>
       )}
 

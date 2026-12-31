@@ -3,8 +3,10 @@ import {
   Check,
   KeyRound,
   Lock,
+  Mail,
   Pencil,
   Plus,
+  RotateCcw,
   Save,
   Trash2,
   UserPlus,
@@ -12,7 +14,7 @@ import {
   X,
 } from 'lucide-react';
 import { useApp } from '../store';
-import { UserAccount } from '../types';
+import { EmployeeAccess, UserAccount } from '../types';
 import { ModalCloseButton, ModalPortal } from './ModalPortal';
 import {
   EMPTY_PERM,
@@ -30,19 +32,42 @@ import {
 } from '../utils/rolesStore';
 
 export const RolesPermissionsSection: React.FC = () => {
-  const { state, setState, rolesStore, addSecurityLog, showToast, language, t } = useApp();
+  const {
+    state,
+    setState,
+    rolesStore,
+    ownerAccess,
+    updateOwnerAccess,
+    employeeCodes,
+    createEmployeeAccess,
+    updateEmployeeAccess,
+    requestPasswordReset,
+    addSecurityLog,
+    showToast,
+    envPasswordConfigured,
+    language,
+    t,
+  } = useApp();
 
   const [selectedRoleId, setSelectedRoleId] = useState<string>(() =>
     rolesStore.roles.some((r) => r.id === 'owner') ? 'owner' : rolesStore.roles[0]?.id || 'owner'
   );
 
-  // Role Create / Edit modal state
+  // Role Create / Edit modal state (unified with Login & Employees!)
   const [roleModalOpen, setRoleModalOpen] = useState(false);
   const [editingRole, setEditingRole] = useState<UnifiedRoleDef | null>(null);
+  const [editingEmployeeId, setEditingEmployeeId] = useState<string | null>(null);
   const [roleNameDraft, setRoleNameDraft] = useState('');
+  const [roleEmployeeNameDraft, setRoleEmployeeNameDraft] = useState('');
+  const [roleEmailDraft, setRoleEmailDraft] = useState('');
   const [rolePinDraft, setRolePinDraft] = useState('');
+  const [roleNewPinDraft, setRoleNewPinDraft] = useState('');
+  const [roleConfirmPinDraft, setRoleConfirmPinDraft] = useState('');
   const [roleDescDraft, setRoleDescDraft] = useState('');
   const [roleError, setRoleError] = useState('');
+  const [roleSaving, setRoleSaving] = useState(false);
+  const [resetSending, setResetSending] = useState(false);
+  const [resetFeedback, setResetFeedback] = useState<{ message: string; demoCode?: string } | null>(null);
 
   // Assign user modal state
   const [assignModalOpen, setAssignModalOpen] = useState(false);
@@ -67,21 +92,72 @@ export const RolesPermissionsSection: React.FC = () => {
 
   const displayRoleName = (r: UnifiedRoleDef) => (isArabic && r.arName ? r.arName : r.name);
 
-  const usersForRole = (roleId: string): UserAccount[] =>
-    state.users.filter((u) => resolveRoleIdForUser(u, rolesStore) === roleId);
+  const findEmployeeForRole = (role: UnifiedRoleDef): EmployeeAccess | undefined => {
+    if (role.isOwner) return undefined;
+    return (
+      employeeCodes.find((e) => e.id === `ec-role-${role.id}`) ||
+      (role.mappedUserRole
+        ? employeeCodes.find((e) => e.role === role.mappedUserRole)
+        : undefined)
+    );
+  };
 
-  const selectedRoleUsers = useMemo(
-    () => usersForRole(selectedRole.id),
-    [state.users, selectedRole.id, rolesStore]
-  );
+  const getLiveCodeForRole = (role: UnifiedRoleDef): string => {
+    if (role.isOwner) return ownerAccess?.pin || role.pin;
+    const emp = findEmployeeForRole(role);
+    return emp?.code || role.pin;
+  };
 
   const getLastAccess = (u: UserAccount): string => {
     if (u.lastLogin) return u.lastLogin;
     const match = state.securityLogs.find(
-      (l) => l.user && l.user.trim().toLowerCase() === u.name.trim().toLowerCase()
+      (l) =>
+        l.user &&
+        u.name &&
+        l.user.trim().toLowerCase().includes(u.name.trim().toLowerCase())
     );
     return match?.timestamp || '—';
   };
+
+  const getEmployeesForRole = (role: UnifiedRoleDef): Array<{
+    id: string;
+    name: string;
+    code: string;
+    email?: string;
+    phone?: string;
+    isOwner?: boolean;
+    lastLogin: string;
+  }> => {
+    if (role.isOwner) {
+      return [
+        {
+          id: 'owner-access',
+          name: ownerAccess?.name || 'Admin STE BELHAJ SUD',
+          code: ownerAccess?.pin || role.pin,
+          email: ownerAccess?.email || 'belhajsudd@gmail.com',
+          phone: ownerAccess?.phone || '05 28 26 79 86',
+          isOwner: true,
+          lastLogin: getLastAccess({ name: ownerAccess?.name || 'Admin STE BELHAJ SUD' } as UserAccount),
+        },
+      ];
+    }
+    const targetRole = role.mappedUserRole || 'worker';
+    return employeeCodes
+      .filter((e) => e.role === targetRole)
+      .map((e) => ({
+        id: e.id,
+        name: e.name,
+        code: e.code,
+        email: e.email,
+        phone: e.phone,
+        lastLogin: getLastAccess({ name: e.name } as UserAccount),
+      }));
+  };
+
+  const selectedRoleMembers = useMemo(
+    () => getEmployeesForRole(selectedRole),
+    [selectedRole, ownerAccess, employeeCodes, state.securityLogs]
+  );
 
   const togglePerm = (moduleId: string, action: PermAction) => {
     if (selectedRole.isOwner && moduleId === 'settings') {
@@ -168,47 +244,163 @@ export const RolesPermissionsSection: React.FC = () => {
 
   const openCreateRole = () => {
     setEditingRole(null);
+    setEditingEmployeeId(null);
     setRoleNameDraft('');
+    setRoleEmployeeNameDraft('');
+    setRoleEmailDraft('');
     setRolePinDraft('');
+    setRoleNewPinDraft('');
+    setRoleConfirmPinDraft('');
     setRoleDescDraft('');
     setRoleError('');
+    setResetFeedback(null);
     setRoleModalOpen(true);
   };
 
-  const openEditRole = (role: UnifiedRoleDef) => {
+  const openEditRole = (role: UnifiedRoleDef, specificEmployee?: EmployeeAccess) => {
+    const emp = specificEmployee || findEmployeeForRole(role);
     setEditingRole(role);
-    setRoleNameDraft(role.name);
-    setRolePinDraft(role.pin);
+    setEditingEmployeeId(role.isOwner ? null : emp?.id || null);
+    setRoleNameDraft(role.isOwner ? ownerAccess?.roleLabel || role.name : role.name);
+    setRoleEmployeeNameDraft(
+      role.isOwner
+        ? ownerAccess?.name || 'Admin STE BELHAJ SUD'
+        : emp?.name || role.name
+    );
+    setRoleEmailDraft(
+      role.isOwner
+        ? ownerAccess?.email || 'belhajsudd@gmail.com'
+        : emp?.email || ''
+    );
+    setRolePinDraft(
+      role.isOwner
+        ? ownerAccess?.pin || role.pin
+        : emp?.code || role.pin
+    );
+    setRoleNewPinDraft('');
+    setRoleConfirmPinDraft('');
     setRoleDescDraft(role.description);
     setRoleError('');
+    setResetFeedback(null);
     setRoleModalOpen(true);
   };
 
-  const saveRoleModal = (e: React.FormEvent) => {
-    e.preventDefault();
-    const cleanName = roleNameDraft.trim();
-    const cleanPin = rolePinDraft.replace(/\D/g, '').slice(0, 4);
+  const handleSendResetCodeFromModal = async () => {
+    if (!editingRole) return;
+    setRoleError('');
+    setResetFeedback(null);
+    const targetEmail = roleEmailDraft.trim();
+    const targetPhone = editingRole.isOwner ? ownerAccess?.phone || '' : '';
+    const identifier = targetEmail || targetPhone;
+    if (!identifier) {
+      setRoleError(
+        t(
+          'Ajoutez d’abord l’email de l’employé pour envoyer le code de réinitialisation.',
+          'أضف بريد الموظف أولاً لإرسال رمز إعادة التعيين.',
+          'Add the employee email first to send a reset code.'
+        )
+      );
+      return;
+    }
+    setResetSending(true);
+    const res = await requestPasswordReset(identifier, editingRole.isOwner ? 'admin' : 'employee');
+    setResetSending(false);
+    if (!res.ok) {
+      setRoleError(res.error || 'Impossible d’envoyer le code de confirmation.');
+      return;
+    }
+    setResetFeedback({
+      message:
+        res.message ||
+        `Un code de confirmation a été envoyé à ${identifier}`,
+      demoCode: res.demoMode && res.demoCode ? res.demoCode : undefined,
+    });
+    showToast(
+      t(
+        'Code de confirmation envoyé à l’email',
+        'تم إرسال رمز التأكيد إلى البريد الإلكتروني',
+        'Confirmation code sent to email'
+      ),
+      'success'
+    );
+  };
 
-    if (!cleanName) {
+  const saveRoleModal = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setRoleError('');
+    const cleanRoleName = roleNameDraft.trim();
+    const cleanEmpName = roleEmployeeNameDraft.trim() || cleanRoleName;
+    const cleanEmail = roleEmailDraft.trim().toLowerCase();
+    const wantsNewPin = roleNewPinDraft.length > 0 || roleConfirmPinDraft.length > 0;
+
+    if (!cleanRoleName) {
       setRoleError(t('Veuillez saisir un nom de rôle.', 'يرجى إدخال اسم الدور.', 'Please enter a role name.'));
       return;
     }
-    if (cleanPin.length !== 4) {
-      setRoleError(t('Le code PIN doit contenir exactement 4 chiffres.', 'يجب أن يتكون رمز PIN من 4 أرقام.', 'PIN must be exactly 4 digits.'));
+    if (wantsNewPin && roleNewPinDraft !== roleConfirmPinDraft) {
+      setRoleError('Les codes ne correspondent pas');
       return;
     }
 
-    const pinTakenByRole = rolesStore.roles.some(
-      (r) => r.pin === cleanPin && (!editingRole || r.id !== editingRole.id)
-    );
-    if (pinTakenByRole) {
-      setRoleError(t('Ce code PIN est déjà utilisé par un autre rôle.', 'رمز PIN مستعمل بالفعل لدور آخر.', 'This PIN is already used by another role.'));
+    const finalCodeRaw = (wantsNewPin ? roleNewPinDraft : rolePinDraft).trim().toUpperCase();
+    if (finalCodeRaw.length < 2 || finalCodeRaw.length > 32) {
+      setRoleError(
+        t(
+          'Le code PIN doit contenir entre 2 et 32 caractères (ex : 2222, 9999, EMP-001).',
+          'يجب أن يتكون الرمز من 2 إلى 32 حرفًا أو رقمًا.',
+          'PIN / code must be 2 to 32 characters.'
+        )
+      );
       return;
     }
+
+    setRoleSaving(true);
 
     if (editingRole) {
-      const oldPin = editingRole.pin;
-      const primaryUser = findPrimaryUserForRole(editingRole, state.users, rolesStore);
+      if (editingRole.isOwner) {
+        const res = await updateOwnerAccess({
+          name: cleanEmpName,
+          email: cleanEmail || ownerAccess?.email || 'belhajsudd@gmail.com',
+          pin: finalCodeRaw,
+          roleLabel: cleanRoleName,
+        });
+        if (!res.ok) {
+          setRoleSaving(false);
+          setRoleError(res.error || 'Erreur lors de la mise à jour.');
+          return;
+        }
+      } else {
+        const targetRole: EmployeeAccess['role'] =
+          editingRole.mappedUserRole && editingRole.mappedUserRole !== 'owner'
+            ? editingRole.mappedUserRole
+            : 'worker';
+
+        if (editingEmployeeId) {
+          const res = await updateEmployeeAccess(editingEmployeeId, {
+            name: cleanEmpName,
+            email: cleanEmail || undefined,
+            code: finalCodeRaw,
+            role: targetRole,
+          });
+          if (!res.ok) {
+            setRoleSaving(false);
+            setRoleError(res.error || 'Erreur lors de la mise à jour.');
+            return;
+          }
+        } else {
+          const res = await createEmployeeAccess({
+            name: cleanEmpName,
+            email: cleanEmail || undefined,
+            code: finalCodeRaw,
+            role: targetRole,
+          });
+          if (!res.ok) {
+            setRoleSaving(false);
+            setRoleError(res.error || 'Erreur lors de la création.');
+            return;
+          }
+        }
+      }
 
       const next: StoredRolesState = {
         ...rolesStore,
@@ -216,9 +408,9 @@ export const RolesPermissionsSection: React.FC = () => {
           r.id === editingRole.id
             ? {
                 ...r,
-                name: cleanName,
-                arName: cleanName !== r.name ? undefined : r.arName,
-                pin: cleanPin,
+                name: cleanRoleName,
+                arName: cleanRoleName !== r.name ? undefined : r.arName,
+                pin: finalCodeRaw,
                 description: roleDescDraft.trim() || r.description,
               }
             : r
@@ -226,59 +418,51 @@ export const RolesPermissionsSection: React.FC = () => {
       };
       saveRolesStore(next);
 
-      // Sync matching user(s) PIN and roleLabel so LoginScreen and Header stay 100% unified
+      // Keep local state.users aligned too so legacy views stay consistent
+      const primaryUser = findPrimaryUserForRole(editingRole, state.users, rolesStore);
       setState((prev) => ({
         ...prev,
         users: prev.users.map((u) => {
-          const isPrimary = primaryUser ? u.id === primaryUser.id : u.pin === oldPin;
-          const isSameRole = resolveRoleIdForUser(u, rolesStore) === editingRole.id;
+          const isPrimary = primaryUser ? u.id === primaryUser.id : u.pin === editingRole.pin;
           if (isPrimary) {
-            return { ...u, pin: cleanPin, roleLabel: cleanName };
-          }
-          if (isSameRole) {
-            return { ...u, roleLabel: cleanName };
+            return { ...u, name: cleanEmpName, email: cleanEmail || u.email, pin: finalCodeRaw, roleLabel: cleanRoleName };
           }
           return u;
         }),
       }));
 
-      addSecurityLog('Rôles & Permissions', `Rôle modifié : ${cleanName} (PIN ${cleanPin})`);
-      showToast(t('Rôle et PIN mis à jour partout', 'تم تحديث الدور ورمز PIN في كل الصفحات', 'Role and PIN updated everywhere'), 'success');
+      addSecurityLog('Rôles & Permissions', `Rôle synchronisé : ${cleanRoleName} (${cleanEmpName} — ${finalCodeRaw})`);
+      showToast(
+        t(
+          'Email et Code mis à jour partout (Connexion + Rôles + Employés)',
+          'تم تحديث البريد والرمز في كل الصفحات فورًا',
+          'Email and Code updated everywhere immediately'
+        ),
+        'success'
+      );
     } else {
+      const res = await createEmployeeAccess({
+        name: cleanEmpName,
+        email: cleanEmail || undefined,
+        code: finalCodeRaw,
+        role: 'worker',
+      });
+      if (!res.ok) {
+        setRoleSaving(false);
+        setRoleError(res.error || 'Erreur lors de la création.');
+        return;
+      }
+
       const newId = `role-${Date.now()}`;
-      const newUserId = `u-${newId}`;
       const newRole: UnifiedRoleDef = {
         id: newId,
-        name: cleanName,
-        pin: cleanPin,
+        name: cleanRoleName,
+        pin: finalCodeRaw,
         description: roleDescDraft.trim() || 'Rôle personnalisé.',
         mappedUserRole: 'worker',
         isSystem: false,
         isOwner: false,
       };
-      const newUser: UserAccount = {
-        id: newUserId,
-        name: cleanName,
-        role: 'worker',
-        roleLabel: cleanName,
-        pin: cleanPin,
-        phone: '',
-        city: 'Agadir',
-        blocked: false,
-        fingerprintEnabled: false,
-        lastLogin: '—',
-        permissions: {
-          dashboard: false,
-          products: false,
-          stock: false,
-          orders: false,
-          clients: false,
-          money: false,
-          salary: false,
-          settings: false,
-        },
-      };
-
       const next: StoredRolesState = {
         ...rolesStore,
         roles: [...rolesStore.roles, newRole],
@@ -288,31 +472,19 @@ export const RolesPermissionsSection: React.FC = () => {
         },
         userRoleAssignments: {
           ...rolesStore.userRoleAssignments,
-          [newUserId]: newId,
         },
       };
       saveRolesStore(next);
-
-      setState((prev) => ({
-        ...prev,
-        users: [...prev.users, newUser],
-      }));
-
       setSelectedRoleId(newId);
-      addSecurityLog('Rôles & Permissions', `Nouveau rôle créé : ${cleanName} (PIN ${cleanPin})`);
-      showToast(
-        t(
-          `Rôle « ${cleanName} » créé avec PIN ${cleanPin} (ajouté au Login)`,
-          `تم إنشاء دور « ${cleanName} » برمز ${cleanPin} (أُضيف لصفحة الدخول)`,
-          `Role "${cleanName}" created with PIN ${cleanPin}`
-        ),
-        'success'
-      );
+      addSecurityLog('Rôles & Permissions', `Nouveau rôle créé : ${cleanRoleName} (${finalCodeRaw})`);
     }
 
+    setRoleSaving(false);
     setRoleModalOpen(false);
     setEditingRole(null);
+    setEditingEmployeeId(null);
     setRoleError('');
+    setResetFeedback(null);
   };
 
   const deleteCustomRole = (role: UnifiedRoleDef) => {
@@ -403,7 +575,10 @@ export const RolesPermissionsSection: React.FC = () => {
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
           {rolesStore.roles.map((r) => {
             const active = r.id === selectedRole.id;
-            const userCount = usersForRole(r.id).length;
+            const roleMembers = getEmployeesForRole(r);
+            const userCount = roleMembers.length;
+            const livePin = getLiveCodeForRole(r);
+            const primaryEmail = roleMembers[0]?.email;
             return (
               <div
                 key={r.id}
@@ -431,16 +606,21 @@ export const RolesPermissionsSection: React.FC = () => {
                       }`}
                     >
                       <KeyRound className="w-3 h-3 shrink-0" />
-                      {r.pin}
+                      {livePin}
                     </span>
                   </div>
+                  {primaryEmail && (
+                    <div className={`text-[11px] truncate ${active ? 'text-white/80' : 'text-[#5A6B7A]'}`} dir="ltr">
+                      {primaryEmail}
+                    </div>
+                  )}
                   <div className={`text-[12px] font-medium flex items-center gap-2 ${active ? 'text-white/80' : 'text-[#5A6B7A]'}`}>
                     <span>
                       {userCount} {t(userCount > 1 ? 'utilisateurs' : 'utilisateur', 'مستخدم', userCount > 1 ? 'users' : 'user')}
                     </span>
                     {r.isOwner && (
                       <span className={`px-1.5 py-0.5 rounded text-[10px] font-bold ${active ? 'bg-white/20 text-white' : 'bg-[#F2F6FC] text-[#0F2A4A]'}`}>
-                        {t('Empreinte', 'البصمة', 'Fingerprint')}
+                        Admin
                       </span>
                     )}
                   </div>
@@ -502,7 +682,7 @@ export const RolesPermissionsSection: React.FC = () => {
                 )}
               </span>
               <span className="px-2 py-0.5 rounded-[6px] bg-[#FFF4E8] text-[#FF7A00] border border-[#FF7A00]/30 text-[12px] font-bold tabular-nums">
-                PIN {selectedRole.pin}
+                PIN {getLiveCodeForRole(selectedRole)}
               </span>
             </h2>
             {selectedRole.id === 'driver' && (
@@ -653,7 +833,7 @@ export const RolesPermissionsSection: React.FC = () => {
               </tr>
             </thead>
             <tbody>
-              {selectedRoleUsers.length === 0 ? (
+              {selectedRoleMembers.length === 0 ? (
                 <tr>
                   <td colSpan={6} className="py-6 px-4 text-center text-[#5A6B7A]">
                     {t(
@@ -664,13 +844,14 @@ export const RolesPermissionsSection: React.FC = () => {
                   </td>
                 </tr>
               ) : (
-                selectedRoleUsers.map((u, idx) => {
+                selectedRoleMembers.map((u, idx) => {
                   const initials = u.name
                     .split(' ')
                     .filter(Boolean)
                     .slice(0, 2)
                     .map((p) => p[0]?.toUpperCase() || '')
                     .join('');
+                  const matchedEmp = !u.isOwner ? employeeCodes.find((e) => e.id === u.id) : undefined;
                   return (
                     <tr
                       key={u.id}
@@ -678,29 +859,24 @@ export const RolesPermissionsSection: React.FC = () => {
                     >
                       <td className="py-2.5 px-4 text-center">
                         <div className="w-8 h-8 mx-auto rounded-full bg-[#0F2A4A] text-white text-[11px] font-bold flex items-center justify-center overflow-hidden">
-                          {u.photo ? (
-                            <img src={u.photo} alt={u.name} className="w-full h-full object-cover" />
-                          ) : (
-                            initials || 'U'
-                          )}
+                          {initials || 'U'}
                         </div>
                       </td>
                       <td className="py-2.5 px-4 font-semibold text-[#0F2A4A]">{u.name}</td>
-                      <td className="py-2.5 px-4 text-center tabular-nums font-bold text-[#FF7A00]">{u.pin}</td>
-                      <td className="py-2.5 px-4 text-[#5A6B7A]">{u.email || u.phone || '—'}</td>
+                      <td className="py-2.5 px-4 text-center tabular-nums font-bold text-[#FF7A00]">{u.code}</td>
+                      <td className="py-2.5 px-4 text-[#5A6B7A]" dir="ltr">{u.email || u.phone || '—'}</td>
                       <td className="py-2.5 px-4 text-[#5A6B7A] tabular-nums whitespace-nowrap">
-                        {getLastAccess(u)}
+                        {u.lastLogin}
                       </td>
                       <td className="py-2.5 px-4 text-center whitespace-nowrap">
-                        <span
-                          className={`px-2.5 py-0.5 rounded-full text-[11px] font-bold ${
-                            u.blocked
-                              ? 'bg-[#F2F6FC] text-[#5A6B7A] border border-[#E2EAF4]'
-                              : 'bg-[#FF7A00] text-white'
-                          }`}
+                        <button
+                          type="button"
+                          onClick={() => openEditRole(selectedRole, matchedEmp)}
+                          className="h-7 px-2.5 rounded-lg bg-[#F2F6FC] hover:bg-[#FF7A00] text-[#0F2A4A] hover:text-white border border-[#E2EAF4] text-[11px] font-semibold inline-flex items-center gap-1 cursor-pointer transition-colors"
                         >
-                          {u.blocked ? t('Bloqué', 'محظور', 'Blocked') : t('Actif', 'نشط', 'Active')}
-                        </span>
+                          <Pencil className="w-3 h-3" />
+                          <span>{t('Modifier', 'تعديل', 'Edit')}</span>
+                        </button>
                       </td>
                     </tr>
                   );
@@ -711,7 +887,7 @@ export const RolesPermissionsSection: React.FC = () => {
         </div>
       </div>
 
-      {/* Create / Edit Role Modal (with PIN!) */}
+      {/* Unified Create / Edit Role Modal (synced with Login + Employees!) */}
       {roleModalOpen && (
         <ModalPortal
           onClose={() => setRoleModalOpen(false)}
@@ -721,65 +897,179 @@ export const RolesPermissionsSection: React.FC = () => {
           <form
             onSubmit={saveRoleModal}
             onClick={(e) => e.stopPropagation()}
-            className="bg-white rounded-[12px] border border-[#E2EAF4] shadow-2xl w-full max-w-md p-5 space-y-4 text-[13px]"
+            className="bg-white rounded-[12px] border border-[#E2EAF4] shadow-2xl w-full max-w-lg p-5 space-y-3.5 text-[13px] max-h-[92vh] overflow-y-auto"
           >
             <div className="flex items-center justify-between gap-2 pb-2 border-b border-[#E2EAF4]">
               <h3 className="text-[18px] font-bold text-[#0F2A4A]">
-                {editingRole ? t('Modifier le rôle', 'تعديل الدور', 'Edit role') : t('Nouveau rôle', 'دور جديد', 'New role')}
+                {editingRole ? t('Modifier le rôle & accès', 'تعديل الدور وبيانات الدخول', 'Edit role & access') : t('Nouveau rôle', 'دور جديد', 'New role')}
               </h3>
               <ModalCloseButton onClick={() => setRoleModalOpen(false)} label={t('Fermer', 'إغلاق', 'Close')} />
             </div>
 
-            <label className="block space-y-1.5">
-              <span className="text-[13px] font-medium text-[#475569]">
-                {t('Nom du rôle', 'اسم الدور', 'Role name')}
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <label className="block space-y-1">
+                <span className="text-[12px] font-semibold text-[#1A3A7A]">
+                  {t('Nom du rôle', 'اسم الدور', 'Role name')}
+                </span>
+                <input
+                  required
+                  value={roleNameDraft}
+                  onChange={(e) => {
+                    setRoleNameDraft(e.target.value);
+                    setRoleError('');
+                  }}
+                  placeholder={t('Propriétaire / Secrétaire / Commercial...', 'المالك / سكرتيرة / تجاري...', 'Owner / Secretary / Sales...')}
+                  className="w-full h-9 px-3 rounded-[8px] border border-[#E2EAF4] bg-white text-[13px] text-[#000000] focus:outline-none focus:border-[#0F2A4A]"
+                />
+              </label>
+
+              <label className="block space-y-1">
+                <span className="text-[12px] font-semibold text-[#1A3A7A]">
+                  {t('Nom de l’employé', 'اسم الموظف', 'Employee name')}
+                </span>
+                <input
+                  required
+                  value={roleEmployeeNameDraft}
+                  onChange={(e) => {
+                    setRoleEmployeeNameDraft(e.target.value);
+                    setRoleError('');
+                  }}
+                  placeholder="Ahmed"
+                  className="w-full h-9 px-3 rounded-[8px] border border-[#E2EAF4] bg-white text-[13px] text-[#000000] focus:outline-none focus:border-[#0F2A4A]"
+                />
+              </label>
+            </div>
+
+            <label className="block space-y-1">
+              <span className="text-[12px] font-semibold text-[#1A3A7A] inline-flex items-center gap-1.5">
+                <Mail className="w-3.5 h-3.5 text-[#FF7A00]" />
+                {t('Email de l’employé', 'بريد الموظف', 'Employee email')}
               </span>
               <input
-                required
-                value={roleNameDraft}
+                type="email"
+                dir="ltr"
+                value={roleEmailDraft}
                 onChange={(e) => {
-                  setRoleNameDraft(e.target.value);
+                  setRoleEmailDraft(e.target.value);
                   setRoleError('');
                 }}
-                placeholder={t('Ex : Comptable, Livreur...', 'مثال: محاسب...', 'e.g. Accountant...')}
+                placeholder="ahmed@gmail.com"
                 className="w-full h-9 px-3 rounded-[8px] border border-[#E2EAF4] bg-white text-[13px] text-[#000000] focus:outline-none focus:border-[#0F2A4A]"
               />
             </label>
 
-            <label className="block space-y-1.5">
-              <span className="text-[13px] font-medium text-[#475569] inline-flex items-center gap-1.5">
+            <label className="block space-y-1">
+              <span className="text-[12px] font-semibold text-[#1A3A7A] inline-flex items-center gap-1.5">
                 <KeyRound className="w-3.5 h-3.5 text-[#FF7A00]" />
-                {t('Code PIN de connexion (4 chiffres)', 'رمز PIN للدخول (4 أرقام)', 'Login PIN code (4 digits)')}
+                {t('Code PIN actuel (modifiable)', 'رمز PIN الحالي (قابل للتعديل)', 'Current PIN code (editable)')}
               </span>
               <input
                 required
-                maxLength={4}
-                inputMode="numeric"
                 dir="ltr"
                 value={rolePinDraft}
                 onChange={(e) => {
-                  setRolePinDraft(e.target.value.replace(/\D/g, '').slice(0, 4));
+                  setRolePinDraft(e.target.value.toUpperCase());
                   setRoleError('');
                 }}
-                placeholder="7777"
-                className="w-full h-10 px-3 rounded-[8px] border border-[#E2EAF4] bg-white text-[16px] font-bold tracking-[0.25em] tabular-nums text-[#0F2A4A] focus:outline-none focus:border-[#FF7A00]"
+                placeholder="2222"
+                className="w-full h-10 px-3 rounded-[8px] border-2 border-[#D6E2F0] bg-white text-[15px] font-bold tracking-[0.15em] tabular-nums text-[#0F2A4A] focus:outline-none focus:border-[#FF7A00]"
               />
             </label>
 
-            <label className="block space-y-1.5">
-              <span className="text-[13px] font-medium text-[#475569]">
-                {t('Description', 'الوصف', 'Description')}
-              </span>
-              <textarea
-                rows={2}
-                value={roleDescDraft}
-                onChange={(e) => setRoleDescDraft(e.target.value)}
-                className="w-full px-3 py-2 rounded-[8px] border border-[#E2EAF4] bg-white text-[13px] text-[#000000] focus:outline-none focus:border-[#0F2A4A]"
-              />
-            </label>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 p-3 rounded-[10px] bg-[#F2F6FC] border border-[#D6E2F0]">
+              <label className="block space-y-1">
+                <span className="text-[12px] font-semibold text-[#475569]">
+                  {t('Nouveau Code PIN', 'رمز PIN الجديد', 'New PIN Code')}
+                </span>
+                <input
+                  dir="ltr"
+                  value={roleNewPinDraft}
+                  onChange={(e) => {
+                    setRoleNewPinDraft(e.target.value.toUpperCase());
+                    setRoleError('');
+                  }}
+                  placeholder={t('Ex : 9999', 'مثال: 9999', 'e.g. 9999')}
+                  className="w-full h-9 px-3 rounded-[8px] border border-[#E2EAF4] bg-white text-[14px] font-bold tabular-nums text-[#0F2A4A] focus:outline-none focus:border-[#FF7A00]"
+                />
+              </label>
+
+              <label className="block space-y-1">
+                <span className="text-[12px] font-semibold text-[#475569]">
+                  {t('Confirmer Nouveau Code PIN', 'تأكيد رمز PIN الجديد', 'Confirm New PIN Code')}
+                </span>
+                <input
+                  dir="ltr"
+                  value={roleConfirmPinDraft}
+                  onChange={(e) => {
+                    setRoleConfirmPinDraft(e.target.value.toUpperCase());
+                    setRoleError('');
+                  }}
+                  placeholder={t('Ex : 9999', 'مثال: 9999', 'e.g. 9999')}
+                  className="w-full h-9 px-3 rounded-[8px] border border-[#E2EAF4] bg-white text-[14px] font-bold tabular-nums text-[#0F2A4A] focus:outline-none focus:border-[#FF7A00]"
+                />
+              </label>
+            </div>
+
+            {editingRole?.isOwner && envPasswordConfigured && (
+              <div className="px-3 py-2 rounded-[8px] bg-[#F2F6FC] border border-[#D6E2F0] text-[#5A6B7A] text-[11px] leading-relaxed">
+                {t(
+                  'Note sécurité : la connexion Admin utilise la variable serveur ADMIN_PASSWORD (Paramètres → Secrets). Le PIN affiché ici synchronise les infos du rôle Propriétaire.',
+                  'ملاحظة أمان: دخول الإدارة يستخدم متغير السيرفر ADMIN_PASSWORD.',
+                  'Security note: Admin sign-in uses the ADMIN_PASSWORD server secret.'
+                )}
+              </div>
+            )}
+
+            {editingRole && (
+              <div className="p-3 rounded-[10px] bg-[#FFF4E8] border border-[#FF7A00]/35 space-y-2">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-[12px] font-semibold text-[#0F2A4A]">
+                    {t(
+                      'Permettre à l’employé de changer son code seul :',
+                      'إتاحة تغيير الرمز للموظف بنفسه:',
+                      'Let employee reset their own code:'
+                    )}
+                  </span>
+                  <button
+                    type="button"
+                    disabled={resetSending}
+                    onClick={handleSendResetCodeFromModal}
+                    className="h-8 px-3 rounded-[8px] bg-[#1A3A7A] hover:bg-[#0F2A4A] disabled:opacity-60 text-white text-[12px] font-semibold inline-flex items-center gap-1.5 cursor-pointer transition-colors"
+                  >
+                    <RotateCcw className="w-3.5 h-3.5" />
+                    <span>
+                      {resetSending
+                        ? t('Envoi...', 'جاري الإرسال...', 'Sending...')
+                        : t('Réinitialiser le code', 'إعادة تعيين الرمز', 'Reset code')}
+                    </span>
+                  </button>
+                </div>
+                {resetFeedback && (
+                  <div className="text-[12px] text-[#0F2A4A] bg-white rounded-[8px] border border-[#FF7A00]/30 p-2.5 space-y-1">
+                    <p className="font-semibold text-[#1A3A7A]">{resetFeedback.message}</p>
+                    {resetFeedback.demoCode && (
+                      <p className="text-[12px] text-[#C2410C] font-bold">
+                        {t('Mode DÉMO — Code de confirmation :', 'وضع التجربة — رمز التأكيد:', 'DEMO Mode — Confirmation code:')}{' '}
+                        <span className="tracking-[0.2em] text-[#0F2A4A] select-all" dir="ltr">
+                          {resetFeedback.demoCode}
+                        </span>
+                      </p>
+                    )}
+                  </div>
+                )}
+              </div>
+            )}
+
+            <p className="text-[11px] text-[#64748B] leading-relaxed">
+              {t(
+                'Liste unique synchronisée : tout changement ici s’applique immédiatement sur la Connexion, Rôles & Permissions et la page Employés.',
+                'قائمة موحّدة: كل تعديل هنا يُطبَّق فورًا على الدخول والأدوار وصفحة الموظفين.',
+                'Single synced list: changes apply immediately across Login, Roles & Permissions, and Employees.'
+              )}
+            </p>
 
             {roleError && (
-              <div className="px-3 py-2 rounded-[8px] bg-[#FFF4E8] border border-[#FF7A00]/40 text-[#FF7A00] text-[12px] font-semibold">
+              <div className="px-3 py-2 rounded-[8px] bg-[#FFF4E8] border border-[#FF7A00]/40 text-[#C2410C] text-[12px] font-semibold">
                 {roleError}
               </div>
             )}
@@ -795,10 +1085,11 @@ export const RolesPermissionsSection: React.FC = () => {
               </button>
               <button
                 type="submit"
-                className="h-9 px-5 rounded-[8px] bg-[#FF7A00] text-white text-[13px] font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+                disabled={roleSaving}
+                className="h-9 px-5 rounded-[8px] bg-[#FF7A00] hover:bg-[#E86E00] disabled:opacity-60 text-white text-[13px] font-semibold inline-flex items-center gap-1.5 cursor-pointer"
               >
                 <Save className="w-4 h-4" />
-                <span>{t('Enregistrer', 'حفظ', 'Save')}</span>
+                <span>{roleSaving ? t('Enregistrement...', 'جاري الحفظ...', 'Saving...') : t('Enregistrer', 'حفظ', 'Save')}</span>
               </button>
             </div>
           </form>

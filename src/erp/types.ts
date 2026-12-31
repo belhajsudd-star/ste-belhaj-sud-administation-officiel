@@ -97,6 +97,26 @@ export interface UserAccount {
   lastLogin: string;
   permissions: PermissionMatrix;
   workerId?: string;
+  employeeCode?: string;
+}
+
+export interface EmployeeAccess {
+  id: string;
+  name: string;
+  code: string; // EMP-001, EMP-002, 2222, 3333...
+  email?: string;
+  phone?: string;
+  role: 'commercial' | 'secretary' | 'warehouse' | 'driver' | 'worker';
+  createdAt: string;
+  createdBy: string;
+}
+
+export interface OwnerAccess {
+  name: string;
+  email: string;
+  pin: string;
+  phone?: string;
+  roleLabel?: string;
 }
 
 export type ProductStatus = 'Brouillon' | 'Caché' | 'Affiché' | 'Programmé';
