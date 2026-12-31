@@ -1,6 +1,8 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
   Check,
+  Eye,
+  EyeOff,
   KeyRound,
   Lock,
   Mail,
@@ -64,6 +66,13 @@ export const RolesPermissionsSection: React.FC = () => {
   const [roleDescDraft, setRoleDescDraft] = useState('');
   const [roleError, setRoleError] = useState('');
   const [roleSaving, setRoleSaving] = useState(false);
+
+  // Direct Admin code form state
+  const [quickAdminCode, setQuickAdminCode] = useState('');
+  const [showQuickAdminCode, setShowQuickAdminCode] = useState(false);
+  const [quickAdminSaving, setQuickAdminSaving] = useState(false);
+  const [quickAdminError, setQuickAdminError] = useState('');
+  const [quickAdminSuccess, setQuickAdminSuccess] = useState('');
 
   // Assign user modal state
   const [assignModalOpen, setAssignModalOpen] = useState(false);
@@ -313,7 +322,7 @@ export const RolesPermissionsSection: React.FC = () => {
     if (editingRole) {
       if (editingRole.isOwner) {
         const ownerNewPassword =
-          wantsNewPin && roleNewPinDraft.length >= 6 ? roleNewPinDraft : undefined;
+          wantsNewPin && roleNewPinDraft.trim().length >= 4 ? roleNewPinDraft.trim() : undefined;
         const res = await updateOwnerAccess({
           name: cleanEmpName,
           email: cleanEmail || ownerAccess?.email || 'belhajsudd@gmail.com',
@@ -501,8 +510,130 @@ export const RolesPermissionsSection: React.FC = () => {
     { key: 'export', label: 'Exporter / Imprimer', ar: 'تصدير / طباعة' },
   ];
 
+  const handleSaveQuickAdminCode = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setQuickAdminError('');
+    setQuickAdminSuccess('');
+    const cleanCode = quickAdminCode.trim();
+    if (cleanCode.length < 4 || cleanCode.length > 128) {
+      setQuickAdminError(
+        t(
+          'Entrez un nouveau code Admin (au moins 4 caractères).',
+          'أدخل رمز مدير جديد (4 أحرف أو أرقام على الأقل).',
+          'Enter a new Admin code (at least 4 characters).'
+        )
+      );
+      return;
+    }
+
+    setQuickAdminSaving(true);
+    const ownerPinForCard = cleanCode.length <= 32 ? cleanCode.toUpperCase() : ownerAccess?.pin || '1111';
+    const res = await updateOwnerAccess({
+      name: ownerAccess?.name || 'Admin STE BELHAJ SUD',
+      email: ownerAccess?.email || 'belhajsudd@gmail.com',
+      pin: ownerPinForCard,
+      phone: ownerAccess?.phone,
+      roleLabel: ownerAccess?.roleLabel || 'Propriétaire',
+      newPassword: cleanCode,
+    });
+    setQuickAdminSaving(false);
+
+    if (!res.ok) {
+      setQuickAdminError(res.error || 'Erreur lors de l’enregistrement.');
+      return;
+    }
+
+    setQuickAdminCode('');
+    setQuickAdminSuccess('Code Admin enregistré');
+    addSecurityLog('Rôles & Permissions', 'Nouveau Code Admin enregistré');
+  };
+
   return (
     <div className="space-y-4 text-[13px] leading-[1.5] text-[#000000]">
+      {/* BLOC ADMIN : NOUVEAU CODE ADMIN */}
+      <form
+        onSubmit={handleSaveQuickAdminCode}
+        className="bg-white rounded-[12px] border border-[#E2EAF4] shadow-[0_4px_16px_rgba(15,42,74,0.06)] p-5 space-y-3"
+      >
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h2 className="text-[16px] font-bold text-[#0F2A4A] inline-flex items-center gap-2">
+              <KeyRound className="w-4 h-4 text-[#FF7A00] shrink-0" />
+              <span>{t('Code de connexion ADMIN', 'رمز دخول المدير', 'ADMIN Login Code')}</span>
+            </h2>
+            <p className="text-[12px] text-[#5A6B7A]">
+              {t(
+                'Tapez vous-même votre nouveau code pour vous connecter avec votre Email Admin (sans email ni SMS).',
+                'اكتب رمزك الجديد بنفسك لتسجيل الدخول ببريد المدير (بدون بريد أو رسالة SMS).',
+                'Type your own new code to sign in with your Admin Email (no email or SMS).'
+              )}
+            </p>
+          </div>
+          <span className="px-2.5 py-1 rounded-[8px] bg-[#F2F6FC] border border-[#D6E2F0] text-[12px] font-semibold text-[#0F2A4A]" dir="ltr">
+            {ownerAccess?.email || 'belhajsudd@gmail.com'}
+          </span>
+        </div>
+
+        <div className="flex flex-col sm:flex-row sm:items-end gap-3">
+          <div className="flex-1 space-y-1">
+            <label
+              htmlFor="mx-quick-admin-code"
+              className="block text-[12px] font-semibold text-[#1A3A7A]"
+            >
+              Nouveau Code Admin
+            </label>
+            <div className="flex items-center h-10 px-3 rounded-[8px] border-2 border-[#D6E2F0] focus-within:border-[#FF7A00] bg-white transition-colors">
+              <input
+                id="mx-quick-admin-code"
+                type={showQuickAdminCode ? 'text' : 'password'}
+                autoComplete="new-password"
+                dir="ltr"
+                value={quickAdminCode}
+                onChange={(e) => {
+                  setQuickAdminCode(e.target.value);
+                  setQuickAdminError('');
+                  setQuickAdminSuccess('');
+                }}
+                placeholder="Ex : 2026 ou moncode"
+                className="w-full border-none outline-none bg-transparent text-[14px] font-semibold text-[#0F2A4A]"
+              />
+              <button
+                type="button"
+                onClick={() => setShowQuickAdminCode((v) => !v)}
+                aria-label={showQuickAdminCode ? 'Masquer' : 'Afficher'}
+                className="text-[#64748B] hover:text-[#0F2A4A] p-1 shrink-0 cursor-pointer"
+              >
+                {showQuickAdminCode ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+              </button>
+            </div>
+          </div>
+
+          <button
+            type="submit"
+            disabled={quickAdminSaving}
+            className="h-10 px-5 rounded-[8px] bg-[#FF7A00] hover:bg-[#E86E00] disabled:opacity-60 text-white text-[13px] font-bold inline-flex items-center justify-center gap-2 cursor-pointer transition-colors shrink-0"
+          >
+            <Save className="w-4 h-4 shrink-0" />
+            <span>
+              {quickAdminSaving ? t('Enregistrement...', 'جاري الحفظ...', 'Saving...') : 'Enregistrer le nouveau code'}
+            </span>
+          </button>
+        </div>
+
+        {quickAdminSuccess && (
+          <div className="px-3.5 py-2.5 rounded-[8px] bg-[#ECFDF5] border border-[#16A34A]/35 text-[#15803D] text-[13px] font-bold inline-flex items-center gap-2">
+            <Check className="w-4 h-4 shrink-0" />
+            <span>{quickAdminSuccess}</span>
+          </div>
+        )}
+
+        {quickAdminError && (
+          <div className="px-3.5 py-2.5 rounded-[8px] bg-[#FFF4E8] border border-[#FF7A00]/40 text-[#C2410C] text-[12px] font-semibold">
+            {quickAdminError}
+          </div>
+        )}
+      </form>
+
       {/* BLOC 1 : LES 6 RÔLES UNIFIÉS (+ RÔLES PERSONNALISÉS) */}
       <div className="bg-white rounded-[12px] border border-[#E2EAF4] shadow-[0_4px_16px_rgba(15,42,74,0.06)] p-5 space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-3">
@@ -948,7 +1079,7 @@ export const RolesPermissionsSection: React.FC = () => {
                     );
                     setRoleError('');
                   }}
-                  placeholder={editingRole?.isOwner ? t('6+ caractères pour changer le mot de passe', '6+ أحرف لتغيير كلمة المرور', '6+ chars to update password') : t('Ex : 9999', 'مثال: 9999', 'e.g. 9999')}
+                  placeholder={editingRole?.isOwner ? t('4+ caractères pour changer le code', '4+ أحرف لتغيير الرمز', '4+ chars to update code') : t('Ex : 9999', 'مثال: 9999', 'e.g. 9999')}
                   className="w-full h-9 px-3 rounded-[8px] border border-[#E2EAF4] bg-white text-[14px] font-bold tabular-nums text-[#0F2A4A] focus:outline-none focus:border-[#FF7A00]"
                 />
               </label>
@@ -977,9 +1108,9 @@ export const RolesPermissionsSection: React.FC = () => {
             {editingRole?.isOwner && (
               <div className="px-3 py-2 rounded-[8px] bg-[#FFF4E8] border border-[#FF7A00]/35 text-[#9A3412] text-[11px] leading-relaxed">
                 {t(
-                  'Seul l’Admin peut changer ce code : saisissez 6 caractères ou plus dans « Nouveau Code PIN / Mot de passe Admin » pour remplacer immédiatement votre mot de passe de connexion (sans email de confirmation).',
-                  'الإدارة فقط تغيّر هذا الرمز: أدخل 6 أحرف أو أكثر لتغيير كلمة مرور الدخول فورًا دون إرسال بريد.',
-                  'Admin-only: enter 6+ characters to immediately replace your Admin login password with no email confirmation.'
+                  'Seul l’Admin peut changer ce code : saisissez 4 caractères ou plus dans « Nouveau Code PIN / Mot de passe Admin » pour remplacer immédiatement votre code de connexion (sans email de confirmation).',
+                  'الإدارة فقط تغيّر هذا الرمز: أدخل 4 أحرف أو أكثر لتغيير رمز الدخول فورًا دون إرسال بريد.',
+                  'Admin-only: enter 4+ characters to immediately replace your Admin login code with no email confirmation.'
                 )}
               </div>
             )}

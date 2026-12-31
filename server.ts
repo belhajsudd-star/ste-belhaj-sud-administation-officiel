@@ -40,6 +40,7 @@ interface AdminAuthRecord {
   passwordHash?: string;
   configuredAt?: string;
   resetOverride?: boolean;
+  overriddenEnvHash?: string;
 }
 
 interface ServerStore {
@@ -324,6 +325,11 @@ const loadStore = (): ServerStore => {
           typeof parsed.adminAuth?.configuredAt === 'string'
             ? parsed.adminAuth.configuredAt
             : undefined,
+        resetOverride: Boolean(parsed.adminAuth?.resetOverride),
+        overriddenEnvHash:
+          typeof parsed.adminAuth?.overriddenEnvHash === 'string'
+            ? parsed.adminAuth.overriddenEnvHash
+            : undefined,
       },
       employees,
       sharedState: shared,
@@ -376,6 +382,23 @@ const verifyPlainSecret = (input: string, expected: string): boolean => {
 };
 
 const getEnvAdminPassword = (): string => (process.env.ADMIN_PASSWORD || '').trim();
+
+const sha256Hex = (value: string): string =>
+  crypto.createHash('sha256').update(value, 'utf8').digest('hex');
+
+const isAdminResetOverrideActive = (): boolean => {
+  if (
+    !serverStore.adminAuth.resetOverride ||
+    !serverStore.adminAuth.salt ||
+    !serverStore.adminAuth.passwordHash
+  ) {
+    return false;
+  }
+  const envPassword = getEnvAdminPassword();
+  if (envPassword.length === 0) return true;
+  if (!serverStore.adminAuth.overriddenEnvHash) return false;
+  return verifyPlainSecret(envPassword, serverStore.adminAuth.overriddenEnvHash);
+};
 
 const isAdminSetupRequired = (): boolean => {
   if (getEnvAdminPassword().length > 0) return false;
@@ -505,7 +528,7 @@ app.get('/api/auth/status', (_req, res) => {
   res.json({
     adminEmail: serverStore.ownerAccess?.email || ADMIN_EMAIL,
     adminSetupRequired: isAdminSetupRequired(),
-    envPasswordConfigured: getEnvAdminPassword().length > 0 && !serverStore.adminAuth.resetOverride,
+    envPasswordConfigured: getEnvAdminPassword().length > 0 && !isAdminResetOverrideActive(),
   });
 });
 
@@ -589,22 +612,22 @@ app.post('/api/auth/admin/login', (req, res) => {
   const cleanEmail = email.trim().toLowerCase();
   const ownerEmail = (serverStore.ownerAccess?.email || ADMIN_EMAIL).trim().toLowerCase();
   if (cleanEmail !== ADMIN_EMAIL && cleanEmail !== ownerEmail) {
-    res.status(401).json({ error: 'Email ou mot de passe Admin incorrect.' });
+    res.status(401).json({ error: 'Email incorrect' });
     return;
   }
 
   const envPassword = getEnvAdminPassword();
   let ok = false;
-  if (serverStore.adminAuth.resetOverride && serverStore.adminAuth.salt && serverStore.adminAuth.passwordHash) {
-    ok = verifyScryptPassword(password, serverStore.adminAuth.salt, serverStore.adminAuth.passwordHash);
+  if (isAdminResetOverrideActive() && serverStore.adminAuth.salt && serverStore.adminAuth.passwordHash) {
+    ok = verifyScryptPassword(password.trim(), serverStore.adminAuth.salt, serverStore.adminAuth.passwordHash);
   } else if (envPassword.length > 0) {
     ok = verifyPlainSecret(password, envPassword);
   } else if (serverStore.adminAuth.salt && serverStore.adminAuth.passwordHash) {
-    ok = verifyScryptPassword(password, serverStore.adminAuth.salt, serverStore.adminAuth.passwordHash);
+    ok = verifyScryptPassword(password.trim(), serverStore.adminAuth.salt, serverStore.adminAuth.passwordHash);
   }
 
   if (!ok) {
-    res.status(401).json({ error: 'Email ou mot de passe Admin incorrect.' });
+    res.status(401).json({ error: 'Code incorrect' });
     return;
   }
 
@@ -761,20 +784,23 @@ app.put('/api/owner-access', requireAdmin, (req: AuthedRequest, res) => {
   }
 
   let passwordChanged = false;
-  if (typeof newPassword === 'string' && newPassword.length > 0) {
-    if (newPassword.length < 6 || newPassword.length > 128) {
+  if (typeof newPassword === 'string' && newPassword.trim().length > 0) {
+    const cleanNewPassword = newPassword.trim();
+    if (cleanNewPassword.length < 4 || cleanNewPassword.length > 128) {
       res.status(400).json({
-        error: 'Le nouveau mot de passe Admin doit contenir au moins 6 caractères.',
+        error: 'Le nouveau code Admin doit contenir au moins 4 caractères.',
       });
       return;
     }
-    const { salt, hash } = hashPassword(newPassword);
+    const { salt, hash } = hashPassword(cleanNewPassword);
+    const currentEnvPassword = getEnvAdminPassword();
     serverStore.adminAuth = {
       email: cleanEmail,
       salt,
       passwordHash: hash,
       configuredAt: new Date().toISOString(),
       resetOverride: true,
+      overriddenEnvHash: currentEnvPassword.length > 0 ? sha256Hex(currentEnvPassword) : undefined,
     };
     revokeAdminSessions(req.session?.token);
     passwordChanged = true;

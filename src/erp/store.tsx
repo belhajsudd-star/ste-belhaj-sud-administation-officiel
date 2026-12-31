@@ -939,26 +939,57 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     );
   };
 
+  const fetchJsonWithRetry = async (
+    url: string,
+    init: RequestInit
+  ): Promise<{ res: Response; data: Record<string, any> }> => {
+    let lastError: unknown = null;
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      try {
+        const res = await fetch(url, init);
+        const contentType = res.headers.get('content-type') || '';
+        if (contentType.includes('application/json')) {
+          const data = (await res.json()) as Record<string, any>;
+          return { res, data };
+        }
+        if (attempt === 0 && (res.status === 502 || res.status === 503 || res.status === 504)) {
+          await new Promise((r) => setTimeout(r, 400));
+          continue;
+        }
+        return {
+          res,
+          data: { error: 'Réponse temporairement indisponible. Réessayez dans un instant.' },
+        };
+      } catch (err) {
+        lastError = err;
+        if (attempt === 0) {
+          await new Promise((r) => setTimeout(r, 400));
+          continue;
+        }
+      }
+    }
+    throw lastError || new Error('network_error');
+  };
+
   const setupAdmin = async (
     email: string,
     password: string,
     confirmPassword: string
   ): Promise<{ ok: boolean; error?: string }> => {
     try {
-      const res = await fetch('/api/auth/admin/setup', {
+      const { res, data } = await fetchJsonWithRetry('/api/auth/admin/setup', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ email, password, confirmPassword }),
       });
-      const data = await res.json();
       if (!res.ok) {
         return { ok: false, error: data.error || 'Erreur lors de la configuration Admin.' };
       }
       setAdminSetupRequired(false);
-      finishAuthenticatedSession(data);
+      finishAuthenticatedSession(data as any);
       return { ok: true };
     } catch {
-      return { ok: false, error: 'Impossible de contacter le serveur.' };
+      return { ok: false, error: 'Connexion au service local interrompue. Vérifiez que l’application est active puis réessayez.' };
     }
   };
 
@@ -967,20 +998,19 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     password: string
   ): Promise<{ ok: boolean; error?: string }> => {
     try {
-      const res = await fetch('/api/auth/admin/login', {
+      const { res, data } = await fetchJsonWithRetry('/api/auth/admin/login', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ email, password }),
       });
-      const data = await res.json();
       if (!res.ok) {
         if (data.setupRequired) setAdminSetupRequired(true);
-        return { ok: false, error: data.error || 'Email ou mot de passe Admin incorrect.' };
+        return { ok: false, error: data.error || 'Code incorrect' };
       }
-      finishAuthenticatedSession(data);
+      finishAuthenticatedSession(data as any);
       return { ok: true };
     } catch {
-      return { ok: false, error: 'Impossible de contacter le serveur.' };
+      return { ok: false, error: 'Connexion au service local interrompue. Vérifiez que l’application est active puis réessayez.' };
     }
   };
 
@@ -989,19 +1019,18 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     code: string
   ): Promise<{ ok: boolean; error?: string }> => {
     try {
-      const res = await fetch('/api/auth/employee/login', {
+      const { res, data } = await fetchJsonWithRetry('/api/auth/employee/login', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ email, code }),
       });
-      const data = await res.json();
       if (!res.ok) {
         return { ok: false, error: data.error || 'Email ou Code employé invalide.' };
       }
-      finishAuthenticatedSession(data);
+      finishAuthenticatedSession(data as any);
       return { ok: true };
     } catch {
-      return { ok: false, error: 'Impossible de contacter le serveur.' };
+      return { ok: false, error: 'Connexion au service local interrompue. Vérifiez que l’application est active puis réessayez.' };
     }
   };
 
@@ -1045,7 +1074,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     const token = authTokenRef.current;
     if (!token) return { ok: false, error: 'Session expirée.' };
     try {
-      const res = await fetch('/api/owner-access', {
+      const { res, data } = await fetchJsonWithRetry('/api/owner-access', {
         method: 'PUT',
         headers: {
           'Content-Type': 'application/json',
@@ -1053,7 +1082,6 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         },
         body: JSON.stringify(payload),
       });
-      const data = await res.json();
       if (!res.ok) {
         return { ok: false, error: data.error || 'Erreur lors de la mise à jour.' };
       }
@@ -1070,13 +1098,13 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       if (typeof data.version === 'number') serverVersionRef.current = data.version;
       showToast(
         data.passwordChanged
-          ? 'Email, PIN et mot de passe Admin mis à jour'
+          ? 'Code Admin enregistré'
           : 'Rôle Propriétaire mis à jour partout',
         'success'
       );
       return { ok: true, ownerAccess: data.ownerAccess };
     } catch {
-      return { ok: false, error: 'Impossible de contacter le serveur.' };
+      return { ok: false, error: 'Connexion au service local interrompue. Réessayez dans un instant.' };
     }
   };
 

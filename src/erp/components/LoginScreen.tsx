@@ -424,8 +424,8 @@ export const LoginScreen: React.FC = () => {
                 >
                   <Lock className="w-4 h-4 text-[#FF7A00]" />
                   {adminSetupRequired
-                    ? t('Choisir un mot de passe', 'اختر كلمة مرور', 'Choose a password')
-                    : t('Mot de passe', 'كلمة المرور', 'Password')}
+                    ? t('Choisir votre Code Admin', 'اختر رمز المدير', 'Choose your Admin Code')
+                    : t('Code Admin / Mot de passe', 'رمز المدير / كلمة المرور', 'Admin Code / Password')}
                 </label>
                 <div className="bg-[#FFFFFF] border-2 border-[#D6E2F0] focus-within:border-[#1A3A7A] rounded-xl flex items-center px-4 py-3.5 focus-within:ring-4 focus-within:ring-[#1A3A7A]/10 transition-all">
                   <input
