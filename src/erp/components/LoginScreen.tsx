@@ -16,6 +16,7 @@ import {
   Phone,
   ShieldCheck,
   Truck,
+  UserCheck,
   Wrench,
   X,
 } from 'lucide-react';
@@ -26,6 +27,7 @@ import { LanguageSwitcher } from './LanguageSwitcher';
 import { MotorxiaLogo } from './Brand';
 
 type ForgotChannel = 'email' | 'phone';
+type LoginMode = 'admin' | 'employee';
 
 const toE164Phone = (raw: string): string => {
   const digits = raw.replace(/[^\d]/g, '');
@@ -46,6 +48,7 @@ export const LoginScreen: React.FC = () => {
   const {
     adminEmail,
     loginAsAdmin,
+    loginAsEmployee,
     loginWithFirebaseUser,
     sendFirebasePasswordReset,
     language,
@@ -53,8 +56,12 @@ export const LoginScreen: React.FC = () => {
   } = useApp();
 
   // Main login state
+  const [loginMode, setLoginMode] = useState<LoginMode>('admin');
   const [email, setEmail] = useState<string>(adminEmail || '');
   const [password, setPassword] = useState<string>('');
+  const [employeeEmail, setEmployeeEmail] = useState<string>('');
+  const [employeeCode, setEmployeeCode] = useState<string>('');
+  const [showEmployeePin, setShowEmployeePin] = useState<boolean>(false);
   const [showPassword, setShowPassword] = useState<boolean>(false);
   const [submitting, setSubmitting] = useState<boolean>(false);
   const [error, setError] = useState<string>('');
@@ -116,6 +123,30 @@ export const LoginScreen: React.FC = () => {
 
     if (!res.ok) {
       setError(res.error || 'Email ou mot de passe incorrect');
+    }
+  };
+
+  const handleEmployeeLoginSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setError('');
+
+    const cleanEmail = employeeEmail.trim();
+    const cleanCode = employeeCode.trim();
+    if (!cleanEmail) {
+      setError('Veuillez entrer votre Email.');
+      return;
+    }
+    if (!cleanCode) {
+      setError('Veuillez entrer votre Code PIN.');
+      return;
+    }
+
+    setSubmitting(true);
+    const res = await loginAsEmployee(cleanEmail, cleanCode);
+    setSubmitting(false);
+
+    if (!res.ok) {
+      setError(res.error || 'Email ou Code PIN incorrect.');
     }
   };
 
@@ -366,101 +397,214 @@ export const LoginScreen: React.FC = () => {
             </p>
           </div>
 
-          <form onSubmit={handleLoginSubmit} className="space-y-4">
-            <div>
-              <label
-                htmlFor="mx-admin-email"
-                className="flex items-center gap-2 text-xs font-semibold text-[#1A3A7A] uppercase mb-2"
-              >
-                <Mail className="w-4 h-4 text-[#FF7A00]" />
-                <span>EMAIL ADMIN</span>
-              </label>
-              <input
-                id="mx-admin-email"
-                type="email"
-                autoComplete="email"
-                value={email}
-                onChange={(e) => {
-                  setError('');
-                  setEmail(e.target.value);
-                }}
-                placeholder={adminEmail || 'belhajsudd@gmail.com'}
-                dir="ltr"
-                className="w-full bg-[#FFFFFF] border-2 border-[#D6E2F0] focus:border-[#1A3A7A] rounded-xl px-4 py-3.5 text-sm font-medium text-[#0F2A4A] outline-none focus:ring-4 focus:ring-[#1A3A7A]/10 transition-all"
-              />
-            </div>
+          {/* Mode Switcher: ADMIN / EMPLOYÉ */}
+          <div className="grid grid-cols-2 gap-2 p-1.5 rounded-xl bg-[#F2F6FC] border border-[#D6E2F0] mb-6">
+            <button
+              type="button"
+              onClick={() => {
+                setLoginMode('admin');
+                setError('');
+              }}
+              className={`py-2.5 px-3 rounded-lg text-sm font-bold inline-flex items-center justify-center gap-2 cursor-pointer transition-all ${
+                loginMode === 'admin'
+                  ? 'bg-[#1A3A7A] text-white shadow-sm'
+                  : 'text-[#5A6B7A] hover:text-[#1A3A7A]'
+              }`}
+            >
+              <ShieldCheck className="w-4 h-4 shrink-0" />
+              <span>ADMIN</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setLoginMode('employee');
+                setError('');
+              }}
+              className={`py-2.5 px-3 rounded-lg text-sm font-bold inline-flex items-center justify-center gap-2 cursor-pointer transition-all ${
+                loginMode === 'employee'
+                  ? 'bg-[#FF7A00] text-white shadow-sm'
+                  : 'text-[#5A6B7A] hover:text-[#FF7A00]'
+              }`}
+            >
+              <UserCheck className="w-4 h-4 shrink-0" />
+              <span>EMPLOYÉ</span>
+            </button>
+          </div>
 
-            <div>
-              <label
-                htmlFor="mx-admin-password"
-                className="flex items-center gap-2 text-xs font-semibold text-[#1A3A7A] uppercase mb-2"
-              >
-                <Lock className="w-4 h-4 text-[#FF7A00]" />
-                <span>CODE ADMIN / MOT DE PASSE</span>
-              </label>
-              <div className="bg-[#FFFFFF] border-2 border-[#D6E2F0] focus-within:border-[#1A3A7A] rounded-xl flex items-center px-4 py-3.5 focus-within:ring-4 focus-within:ring-[#1A3A7A]/10 transition-all">
+          {loginMode === 'admin' ? (
+            <form onSubmit={handleLoginSubmit} className="space-y-4">
+              <div>
+                <label
+                  htmlFor="mx-admin-email"
+                  className="flex items-center gap-2 text-xs font-semibold text-[#1A3A7A] uppercase mb-2"
+                >
+                  <Mail className="w-4 h-4 text-[#FF7A00]" />
+                  <span>EMAIL ADMIN</span>
+                </label>
                 <input
-                  id="mx-admin-password"
-                  type={showPassword ? 'text' : 'password'}
-                  autoComplete="current-password"
-                  value={password}
+                  id="mx-admin-email"
+                  type="email"
+                  autoComplete="email"
+                  value={email}
                   onChange={(e) => {
                     setError('');
-                    setPassword(e.target.value);
+                    setEmail(e.target.value);
                   }}
-                  placeholder="••••••••"
+                  placeholder={adminEmail || 'belhajsudd@gmail.com'}
                   dir="ltr"
-                  className="w-full border-none outline-none bg-transparent text-sm font-medium text-[#0F2A4A]"
+                  className="w-full bg-[#FFFFFF] border-2 border-[#D6E2F0] focus:border-[#1A3A7A] rounded-xl px-4 py-3.5 text-sm font-medium text-[#0F2A4A] outline-none focus:ring-4 focus:ring-[#1A3A7A]/10 transition-all"
                 />
+              </div>
+
+              <div>
+                <label
+                  htmlFor="mx-admin-password"
+                  className="flex items-center gap-2 text-xs font-semibold text-[#1A3A7A] uppercase mb-2"
+                >
+                  <Lock className="w-4 h-4 text-[#FF7A00]" />
+                  <span>CODE ADMIN / MOT DE PASSE</span>
+                </label>
+                <div className="bg-[#FFFFFF] border-2 border-[#D6E2F0] focus-within:border-[#1A3A7A] rounded-xl flex items-center px-4 py-3.5 focus-within:ring-4 focus-within:ring-[#1A3A7A]/10 transition-all">
+                  <input
+                    id="mx-admin-password"
+                    type={showPassword ? 'text' : 'password'}
+                    autoComplete="current-password"
+                    value={password}
+                    onChange={(e) => {
+                      setError('');
+                      setPassword(e.target.value);
+                    }}
+                    placeholder="••••••••"
+                    dir="ltr"
+                    className="w-full border-none outline-none bg-transparent text-sm font-medium text-[#0F2A4A]"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowPassword((v) => !v)}
+                    aria-label={showPassword ? 'Masquer' : 'Afficher'}
+                    className="text-[#64748B] hover:text-[#1A3A7A] p-1 shrink-0 cursor-pointer"
+                  >
+                    {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                  </button>
+                </div>
+              </div>
+
+              {error && (
+                <p className="text-xs text-[#C2410C] font-semibold bg-[#FFF4E8] border border-[#FF7A00]/35 rounded-xl py-2.5 px-3.5">
+                  {error}
+                </p>
+              )}
+
+              <button
+                type="submit"
+                disabled={submitting}
+                className="w-full cursor-pointer disabled:opacity-60 bg-[#1A3A7A] hover:bg-[#0F2A4A] text-white text-base font-bold py-4 rounded-xl flex items-center justify-center gap-2.5 shadow-[0_10px_24px_rgba(26,58,122,0.22)] active:scale-[0.99] transition-all mt-2"
+              >
+                <span>
+                  {submitting
+                    ? t('Connexion...', 'جاري الدخول...', 'Signing in...')
+                    : 'Connexion Admin'}
+                </span>
+                {isArabic ? <ArrowLeft className="w-5 h-5" /> : <ArrowRight className="w-5 h-5" />}
+              </button>
+
+              <div className="flex flex-wrap items-center justify-center gap-x-4 gap-y-2 pt-1 text-sm">
                 <button
                   type="button"
-                  onClick={() => setShowPassword((v) => !v)}
-                  aria-label={showPassword ? 'Masquer' : 'Afficher'}
-                  className="text-[#64748B] hover:text-[#1A3A7A] p-1 shrink-0 cursor-pointer"
+                  onClick={() => openForgotModal('email')}
+                  className="font-semibold text-[#1A3A7A] hover:text-[#0F2A4A] hover:underline cursor-pointer transition-colors"
                 >
-                  {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                  Mot de passe oublié ?
+                </button>
+                <span className="text-[#CBD5E1]">•</span>
+                <button
+                  type="button"
+                  onClick={() => openForgotModal('phone')}
+                  className="font-semibold text-[#FF7A00] hover:text-[#E86E00] hover:underline cursor-pointer transition-colors inline-flex items-center gap-1"
+                >
+                  <Phone className="w-3.5 h-3.5" />
+                  <span>Connexion SMS</span>
                 </button>
               </div>
-            </div>
+            </form>
+          ) : (
+            <form onSubmit={handleEmployeeLoginSubmit} className="space-y-4">
+              <div>
+                <label
+                  htmlFor="mx-employee-email"
+                  className="flex items-center gap-2 text-xs font-semibold text-[#1A3A7A] uppercase mb-2"
+                >
+                  <Mail className="w-4 h-4 text-[#FF7A00]" />
+                  <span>EMAIL</span>
+                </label>
+                <input
+                  id="mx-employee-email"
+                  type="email"
+                  autoComplete="email"
+                  value={employeeEmail}
+                  onChange={(e) => {
+                    setError('');
+                    setEmployeeEmail(e.target.value);
+                  }}
+                  placeholder="employe@belhajsud.ma"
+                  dir="ltr"
+                  className="w-full bg-[#FFFFFF] border-2 border-[#D6E2F0] focus:border-[#FF7A00] rounded-xl px-4 py-3.5 text-sm font-medium text-[#0F2A4A] outline-none focus:ring-4 focus:ring-[#FF7A00]/15 transition-all"
+                />
+              </div>
 
-            {error && (
-              <p className="text-xs text-[#C2410C] font-semibold bg-[#FFF4E8] border border-[#FF7A00]/35 rounded-xl py-2.5 px-3.5">
-                {error}
-              </p>
-            )}
+              <div>
+                <label
+                  htmlFor="mx-employee-code"
+                  className="flex items-center gap-2 text-xs font-semibold text-[#1A3A7A] uppercase mb-2"
+                >
+                  <KeyRound className="w-4 h-4 text-[#FF7A00]" />
+                  <span>CODE PIN</span>
+                </label>
+                <div className="bg-[#FFFFFF] border-2 border-[#D6E2F0] focus-within:border-[#FF7A00] rounded-xl flex items-center px-4 py-3.5 focus-within:ring-4 focus-within:ring-[#FF7A00]/15 transition-all">
+                  <input
+                    id="mx-employee-code"
+                    type={showEmployeePin ? 'text' : 'password'}
+                    autoComplete="off"
+                    value={employeeCode}
+                    onChange={(e) => {
+                      setError('');
+                      setEmployeeCode(e.target.value.toUpperCase());
+                    }}
+                    placeholder="Ex : 2222 ou EMP-001"
+                    dir="ltr"
+                    className="w-full border-none outline-none bg-transparent text-base font-bold tracking-[0.12em] text-[#0F2A4A]"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowEmployeePin((v) => !v)}
+                    aria-label={showEmployeePin ? 'Masquer' : 'Afficher'}
+                    className="text-[#64748B] hover:text-[#FF7A00] p-1 shrink-0 cursor-pointer"
+                  >
+                    {showEmployeePin ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                  </button>
+                </div>
+              </div>
 
-            <button
-              type="submit"
-              disabled={submitting}
-              className="w-full cursor-pointer disabled:opacity-60 bg-[#1A3A7A] hover:bg-[#0F2A4A] text-white text-base font-bold py-4 rounded-xl flex items-center justify-center gap-2.5 shadow-[0_10px_24px_rgba(26,58,122,0.22)] active:scale-[0.99] transition-all mt-2"
-            >
-              <span>
-                {submitting
-                  ? t('Connexion...', 'جاري الدخول...', 'Signing in...')
-                  : 'Connexion Admin'}
-              </span>
-              {isArabic ? <ArrowLeft className="w-5 h-5" /> : <ArrowRight className="w-5 h-5" />}
-            </button>
+              {error && (
+                <p className="text-xs text-[#C2410C] font-semibold bg-[#FFF4E8] border border-[#FF7A00]/35 rounded-xl py-2.5 px-3.5">
+                  {error}
+                </p>
+              )}
 
-            <div className="flex flex-wrap items-center justify-center gap-x-4 gap-y-2 pt-1 text-sm">
               <button
-                type="button"
-                onClick={() => openForgotModal('email')}
-                className="font-semibold text-[#1A3A7A] hover:text-[#0F2A4A] hover:underline cursor-pointer transition-colors"
+                type="submit"
+                disabled={submitting}
+                className="w-full cursor-pointer disabled:opacity-60 bg-[#FF7A00] hover:bg-[#E86E00] text-white text-base font-bold py-4 rounded-xl flex items-center justify-center gap-2.5 shadow-[0_10px_24px_rgba(255,122,0,0.22)] active:scale-[0.99] transition-all mt-2"
               >
-                Mot de passe oublié ?
+                <span>
+                  {submitting
+                    ? t('Connexion...', 'جاري الدخول...', 'Signing in...')
+                    : 'Connexion Employé'}
+                </span>
+                {isArabic ? <ArrowLeft className="w-5 h-5" /> : <ArrowRight className="w-5 h-5" />}
               </button>
-              <span className="text-[#CBD5E1]">•</span>
-              <button
-                type="button"
-                onClick={() => openForgotModal('phone')}
-                className="font-semibold text-[#FF7A00] hover:text-[#E86E00] hover:underline cursor-pointer transition-colors inline-flex items-center gap-1"
-              >
-                <Phone className="w-3.5 h-3.5" />
-                <span>Connexion SMS</span>
-              </button>
-            </div>
-          </form>
+            </form>
+          )}
         </div>
       </section>
 

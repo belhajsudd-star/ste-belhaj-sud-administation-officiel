@@ -66,6 +66,7 @@ import {
   ROLES_STORAGE_KEY,
   ROLES_UPDATED_EVENT,
   StoredRolesState,
+  buildEmptyModuleMap,
   canRoleDoAction,
   canRoleDoTask,
   canRoleViewPage,
@@ -172,6 +173,7 @@ interface AppContextValue {
   setupAdmin: (email: string, password: string, confirmPassword: string) => Promise<{ ok: boolean; error?: string }>;
   loginAsAdmin: (email: string, password: string) => Promise<{ ok: boolean; error?: string }>;
   loginAsEmployee: (email: string, code: string) => Promise<{ ok: boolean; error?: string }>;
+  loginAsEmployeeCode: (code: string) => Promise<{ ok: boolean; error?: string }>;
   loginWithFirebaseUser: (fbUser: FirebaseUser) => { ok: boolean; error?: string };
   sendFirebasePasswordReset: (email: string) => Promise<{ ok: boolean; error?: string }>;
   ownerAccess: OwnerAccess | null;
@@ -186,6 +188,8 @@ interface AppContextValue {
   employeeCodes: EmployeeAccess[];
   nextEmployeeCode: string;
   createEmployeeAccess: (payload: {
+    id?: string;
+    roleId?: string;
     name: string;
     email?: string;
     code?: string;
@@ -195,6 +199,7 @@ interface AppContextValue {
   updateEmployeeAccess: (
     id: string,
     payload: {
+      roleId?: string;
       name: string;
       email?: string;
       code: string;
@@ -1148,19 +1153,44 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
               const matched = remoteRoles.find(
                 (rr) => (role.isOwner && rr.isOwner) || rr.roleId === role.id
               );
-              if (matched && (role.pin !== matched.pin || role.name !== matched.name)) {
+              const nextEmail = matched?.email ? matched.email.trim().toLowerCase() : role.email;
+              if (
+                matched &&
+                (role.pin !== matched.pin || role.name !== matched.name || nextEmail !== role.email)
+              ) {
                 changed = true;
                 return {
                   ...role,
                   pin: matched.pin,
+                  email: nextEmail,
                   name: matched.name || role.name,
                   description: matched.description || role.description,
                 };
               }
               return role;
             });
+            const nextPerms = { ...current.permissions };
+            for (const rr of remoteRoles) {
+              if (rr.isOwner) continue;
+              if (!nextRoles.some((role) => role.id === rr.roleId)) {
+                changed = true;
+                nextRoles.push({
+                  id: rr.roleId,
+                  name: rr.name || rr.roleId,
+                  email: rr.email ? rr.email.trim().toLowerCase() : undefined,
+                  pin: rr.pin,
+                  description: rr.description || 'Rôle personnalisé.',
+                  mappedUserRole: 'worker',
+                  isSystem: false,
+                  isOwner: false,
+                });
+                if (!nextPerms[rr.roleId]) {
+                  nextPerms[rr.roleId] = buildEmptyModuleMap();
+                }
+              }
+            }
             if (changed) {
-              const updated = { ...current, roles: nextRoles };
+              const updated = { ...current, roles: nextRoles, permissions: nextPerms };
               setRolesStore(updated);
               saveRolesStore(updated);
             }
@@ -1238,20 +1268,247 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     email: string,
     code: string
   ): Promise<{ ok: boolean; error?: string }> => {
+    const cleanEmail = email.trim().toLowerCase();
+    const cleanCode = code.trim().toLowerCase();
+
+    if (!cleanEmail) {
+      return { ok: false, error: 'Veuillez entrer votre Email.' };
+    }
+    if (!cleanCode) {
+      return { ok: false, error: 'Veuillez entrer votre Code PIN.' };
+    }
+
+    const latestRoles = loadRolesStore();
+    const enterClientEmployee = (account: UserAccount) => {
+      const landing = defaultLandingPage(account.role, taskPermissionsRef.current, account, latestRoles);
+      resetExitAttempt();
+      allowExitRef.current = false;
+      authTokenRef.current = null;
+      sessionUserRef.current = account;
+      setAuthToken(null);
+      setSessionUser(account);
+      setCurrentUserId(account.id);
+      setActivePageRaw(landing);
+      if (typeof window !== 'undefined' && window.history) {
+        depthRef.current = 1;
+        window.history.replaceState(
+          { __sbsNav: true, isSentinel: false, page: landing, depth: 1 },
+          ''
+        );
+      }
+      showToast(
+        tr(
+          languageRef.current,
+          `Bienvenue ${account.name}`,
+          `مرحبًا ${account.name}`,
+          `Welcome ${account.name}`
+        ),
+        'success'
+      );
+    };
+
+    // 1. Check employeeCodes list created/edited in Rôles & Permissions (works on Vercel without backend)
+    const empByEmail = employeeCodes.find(
+      (emp) => typeof emp.email === 'string' && emp.email.trim().toLowerCase() === cleanEmail
+    );
+    const empByCode = employeeCodes.find(
+      (emp) => emp.code.trim().toLowerCase() === cleanCode
+    );
+    if (empByEmail && empByEmail.code.trim().toLowerCase() === cleanCode) {
+      enterClientEmployee({
+        id: `emp-${empByEmail.id}`,
+        name: empByEmail.name,
+        role: empByEmail.role,
+        roleLabel: `Employé (${empByEmail.code})`,
+        pin: empByEmail.code,
+        phone: empByEmail.phone || '',
+        email: empByEmail.email,
+        city: 'Agadir',
+        blocked: false,
+        fingerprintEnabled: false,
+        lastLogin: nowTimestamp(),
+        permissions: getLegacyMatrixForRole(empByEmail.role, taskPermissionsRef.current),
+        employeeCode: empByEmail.code,
+      });
+      return { ok: true };
+    }
+
+    // 2. Check rolesStore roles (non-owner) matching email + PIN
+    const roleByEmail = latestRoles.roles.find(
+      (r) => !r.isOwner && typeof r.email === 'string' && r.email.trim().toLowerCase() === cleanEmail
+    );
+    const roleByCode = latestRoles.roles.find(
+      (r) => !r.isOwner && r.pin.trim().toLowerCase() === cleanCode
+    );
+    if (roleByEmail && roleByEmail.pin.trim().toLowerCase() === cleanCode) {
+      const mappedRole: UserRole =
+        roleByEmail.mappedUserRole && roleByEmail.mappedUserRole !== 'owner'
+          ? roleByEmail.mappedUserRole
+          : 'worker';
+      enterClientEmployee({
+        id: `u-role-${roleByEmail.id}`,
+        name: roleByEmail.name,
+        role: mappedRole,
+        roleLabel: roleByEmail.name,
+        pin: roleByEmail.pin,
+        phone: '',
+        email: roleByEmail.email,
+        city: 'Agadir',
+        blocked: false,
+        fingerprintEnabled: false,
+        lastLogin: nowTimestamp(),
+        permissions: getLegacyMatrixForRole(mappedRole, taskPermissionsRef.current),
+        employeeCode: roleByEmail.pin,
+      });
+      return { ok: true };
+    }
+
+    // 3. Check state.users (non-owner, non-blocked) matching email + PIN
+    const userByEmail = state.users.find(
+      (u) => u.role !== 'owner' && !u.blocked && typeof u.email === 'string' && u.email.trim().toLowerCase() === cleanEmail
+    );
+    const userByCode = state.users.find(
+      (u) => u.role !== 'owner' && !u.blocked && u.pin.trim().toLowerCase() === cleanCode
+    );
+    if (userByEmail && userByEmail.pin.trim().toLowerCase() === cleanCode) {
+      enterClientEmployee({
+        ...userByEmail,
+        lastLogin: nowTimestamp(),
+        employeeCode: userByEmail.employeeCode || userByEmail.pin,
+      });
+      return { ok: true };
+    }
+
+    if (empByEmail || roleByEmail || userByEmail) {
+      return { ok: false, error: 'Code PIN incorrect' };
+    }
+    if (empByCode || roleByCode || userByCode) {
+      return { ok: false, error: 'Email incorrect' };
+    }
+
+    // 4. Optional backend fallback (only when server returns JSON)
     try {
-      const { res, data } = await fetchJsonWithRetry('/api/auth/employee/login', {
+      const res = await fetch('/api/auth/employee/login', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ email, code }),
+        body: JSON.stringify({ email: cleanEmail, code: cleanCode }),
       });
-      if (!res.ok) {
-        return { ok: false, error: data.error || 'Email ou Code employé invalide.' };
+      if ((res.headers.get('content-type') || '').includes('application/json')) {
+        const data = (await res.json()) as Record<string, any>;
+        if (res.ok) {
+          finishAuthenticatedSession(data as any);
+          return { ok: true };
+        }
+        return { ok: false, error: data.error || 'Email ou Code PIN incorrect.' };
       }
-      finishAuthenticatedSession(data as any);
-      return { ok: true };
     } catch {
-      return { ok: false, error: 'Connexion au service local interrompue. Vérifiez que l’application est active puis réessayez.' };
+      // Static host (Vercel) — ignore network error
     }
+
+    return { ok: false, error: 'Email ou Code PIN incorrect.' };
+  };
+
+  const loginAsEmployeeCode = async (
+    code: string
+  ): Promise<{ ok: boolean; error?: string }> => {
+    const cleanCode = code.trim().toLowerCase();
+    if (!cleanCode) {
+      return { ok: false, error: 'Veuillez entrer votre Code Employé.' };
+    }
+
+    const latestRoles = loadRolesStore();
+    const enterClientEmployee = (account: UserAccount) => {
+      const landing = defaultLandingPage(account.role, taskPermissionsRef.current, account, latestRoles);
+      resetExitAttempt();
+      allowExitRef.current = false;
+      authTokenRef.current = null;
+      sessionUserRef.current = account;
+      setAuthToken(null);
+      setSessionUser(account);
+      setCurrentUserId(account.id);
+      setActivePageRaw(landing);
+      if (typeof window !== 'undefined' && window.history) {
+        depthRef.current = 1;
+        window.history.replaceState(
+          { __sbsNav: true, isSentinel: false, page: landing, depth: 1 },
+          ''
+        );
+      }
+      showToast(
+        tr(
+          languageRef.current,
+          `Bienvenue ${account.name}`,
+          `مرحبًا ${account.name}`,
+          `Welcome ${account.name}`
+        ),
+        'success'
+      );
+    };
+
+    // 1. Check employeeCodes list created in Roles & Permissions
+    const matchedEmp = employeeCodes.find(
+      (emp) => emp.code.trim().toLowerCase() === cleanCode
+    );
+    if (matchedEmp) {
+      const account: UserAccount = {
+        id: `emp-${matchedEmp.id}`,
+        name: matchedEmp.name,
+        role: matchedEmp.role,
+        roleLabel: `Employé (${matchedEmp.code})`,
+        pin: matchedEmp.code,
+        phone: matchedEmp.phone || '',
+        email: matchedEmp.email,
+        city: 'Agadir',
+        blocked: false,
+        fingerprintEnabled: false,
+        lastLogin: nowTimestamp(),
+        permissions: getLegacyMatrixForRole(matchedEmp.role, taskPermissionsRef.current),
+        employeeCode: matchedEmp.code,
+      };
+      enterClientEmployee(account);
+      return { ok: true };
+    }
+
+    // 2. Check configured non-owner roles (e.g. 2222 Secrétaire, 3333 Commercial, 4444 Chauffeur, 5555 Magasinier, 6666 Gardien, or updated PINs)
+    const matchedRole = latestRoles.roles.find(
+      (r) => !r.isOwner && r.pin.trim().toLowerCase() === cleanCode
+    );
+    if (matchedRole) {
+      const mappedRole: UserRole = matchedRole.mappedUserRole && matchedRole.mappedUserRole !== 'owner'
+        ? matchedRole.mappedUserRole
+        : 'worker';
+      const account: UserAccount = {
+        id: `u-role-${matchedRole.id}`,
+        name: matchedRole.name,
+        role: mappedRole,
+        roleLabel: matchedRole.name,
+        pin: matchedRole.pin,
+        phone: '',
+        city: 'Agadir',
+        blocked: false,
+        fingerprintEnabled: false,
+        lastLogin: nowTimestamp(),
+        permissions: getLegacyMatrixForRole(mappedRole, taskPermissionsRef.current),
+        employeeCode: matchedRole.pin,
+      };
+      enterClientEmployee(account);
+      return { ok: true };
+    }
+
+    // 3. Check local users list (non-owner, non-blocked)
+    const matchedUser = state.users.find(
+      (u) => u.role !== 'owner' && !u.blocked && u.pin.trim().toLowerCase() === cleanCode
+    );
+    if (matchedUser) {
+      enterClientEmployee({
+        ...matchedUser,
+        lastLogin: nowTimestamp(),
+        employeeCode: matchedUser.employeeCode || matchedUser.pin,
+      });
+      return { ok: true };
+    }
+
+    return { ok: false, error: 'Code Employé incorrect' };
   };
 
   const sendFirebasePasswordReset = async (
@@ -1283,25 +1540,29 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
   };
 
-  // Sync rolesStore PINs & owner label from the single server list (ownerAccess + employeeCodes)
+  // Sync rolesStore PINs, emails & owner label without letting unrelated workers hijack custom roles
   useEffect(() => {
     if (!ownerAccess && employeeCodes.length === 0) return;
     let changed = false;
     const nextRoles = rolesStore.roles.map((r) => {
       if (r.isOwner && ownerAccess) {
         const nextName = ownerAccess.roleLabel || r.name;
-        if (r.pin !== ownerAccess.pin || r.name !== nextName) {
+        const nextEmail = ownerAccess.email ? ownerAccess.email.trim().toLowerCase() : r.email;
+        if (r.pin !== ownerAccess.pin || r.name !== nextName || r.email !== nextEmail) {
           changed = true;
-          return { ...r, pin: ownerAccess.pin, name: nextName };
+          return { ...r, pin: ownerAccess.pin, name: nextName, email: nextEmail };
         }
         return r;
       }
       const matched =
         employeeCodes.find((e) => e.id === `ec-role-${r.id}`) ||
-        employeeCodes.find((e) => e.role === r.mappedUserRole);
-      if (matched && r.pin !== matched.code) {
-        changed = true;
-        return { ...r, pin: matched.code };
+        (r.isSystem ? employeeCodes.find((e) => e.role === r.mappedUserRole) : undefined);
+      if (matched) {
+        const nextEmail = matched.email ? matched.email.trim().toLowerCase() : r.email;
+        if (r.pin !== matched.code || r.email !== nextEmail) {
+          changed = true;
+          return { ...r, pin: matched.code, email: nextEmail };
+        }
       }
       return r;
     });
@@ -1392,6 +1653,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   };
 
   const createEmployeeAccess = async (payload: {
+    id?: string;
+    roleId?: string;
     name: string;
     email?: string;
     code?: string;
@@ -1400,10 +1663,17 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   }): Promise<{ ok: boolean; employee?: EmployeeAccess; error?: string }> => {
     const token = authTokenRef.current;
     if (!token) {
-      const nextSeq = employeeCodes.length + 1;
+      const maxSeq = employeeCodes.reduce((max, emp) => {
+        const m = /^EMP-(\d+)$/i.exec(emp.code.trim());
+        return m ? Math.max(max, Number(m[1])) : max;
+      }, 0);
+      const nextSeq = maxSeq + 1;
       const generatedCode = payload.code?.trim().toUpperCase() || `EMP-${String(nextSeq).padStart(3, '0')}`;
+      if (generatedCode.length < 2 || generatedCode.length > 32) {
+        return { ok: false, error: 'Le code doit contenir entre 2 et 32 caractères.' };
+      }
       const newEmp: EmployeeAccess = {
-        id: `ec-local-${Date.now()}`,
+        id: payload.id || `ec-local-${Date.now()}`,
         name: payload.name.trim(),
         email: payload.email?.trim().toLowerCase() || undefined,
         code: generatedCode,
@@ -1412,12 +1682,14 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         createdAt: new Date().toISOString(),
         createdBy: sessionUserRef.current?.name || ownerAccess?.name || 'Admin STE BELHAJ SUD',
       };
-      const updated = [...employeeCodes, newEmp];
+      const updated = employeeCodes.some((e) => e.id === newEmp.id)
+        ? employeeCodes.map((e) => (e.id === newEmp.id ? newEmp : e))
+        : [...employeeCodes, newEmp];
       setEmployeeCodes(updated);
       setNextEmployeeCode(`EMP-${String(nextSeq + 1).padStart(3, '0')}`);
       if (auth.currentUser) {
         try {
-          await saveEmployeeRoleToFirestore(newEmp);
+          await saveEmployeeRoleToFirestore(newEmp, payload.name.trim(), payload.roleId);
         } catch {
           // Local update still succeeds if Firestore write fails temporarily
         }
@@ -1450,7 +1722,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       if (typeof data.nextCode === 'string') setNextEmployeeCode(data.nextCode);
       if (typeof data.version === 'number') serverVersionRef.current = Math.max(serverVersionRef.current, data.version);
       if (auth.currentUser && data.employee) {
-        saveEmployeeRoleToFirestore(data.employee).catch(() => {});
+        saveEmployeeRoleToFirestore(data.employee, payload.name.trim(), payload.roleId).catch(() => {});
       }
       showToast(
         tr(
@@ -1470,6 +1742,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const updateEmployeeAccess = async (
     id: string,
     payload: {
+      roleId?: string;
       name: string;
       email?: string;
       code: string;
@@ -1479,12 +1752,16 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   ): Promise<{ ok: boolean; employee?: EmployeeAccess; error?: string }> => {
     const token = authTokenRef.current;
     if (!token) {
+      const cleanCode = payload.code.trim().toUpperCase();
+      if (cleanCode.length < 2 || cleanCode.length > 32) {
+        return { ok: false, error: 'Le code doit contenir entre 2 et 32 caractères.' };
+      }
       const existing = employeeCodes.find((e) => e.id === id);
       const updatedEmp: EmployeeAccess = {
         id,
         name: payload.name.trim(),
         email: payload.email?.trim().toLowerCase() || undefined,
-        code: payload.code.trim().toUpperCase(),
+        code: cleanCode,
         phone: payload.phone?.trim() || existing?.phone,
         role: payload.role || existing?.role || 'worker',
         createdAt: existing?.createdAt || new Date().toISOString(),
@@ -1496,7 +1773,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       setEmployeeCodes(updatedList);
       if (auth.currentUser) {
         try {
-          await saveEmployeeRoleToFirestore(updatedEmp);
+          await saveEmployeeRoleToFirestore(updatedEmp, payload.name.trim(), payload.roleId);
         } catch {
           // Local update still succeeds if Firestore write fails temporarily
         }
@@ -1529,7 +1806,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       if (typeof data.nextCode === 'string') setNextEmployeeCode(data.nextCode);
       if (typeof data.version === 'number') serverVersionRef.current = Math.max(serverVersionRef.current, data.version);
       if (auth.currentUser && data.employee) {
-        saveEmployeeRoleToFirestore(data.employee).catch(() => {});
+        saveEmployeeRoleToFirestore(data.employee, payload.name.trim(), payload.roleId).catch(() => {});
       }
       showToast(
         tr(
@@ -1969,6 +2246,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         setupAdmin,
         loginAsAdmin,
         loginAsEmployee,
+        loginAsEmployeeCode,
         loginWithFirebaseUser,
         sendFirebasePasswordReset,
         ownerAccess,

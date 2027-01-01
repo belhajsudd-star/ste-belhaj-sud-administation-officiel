@@ -75,6 +75,7 @@ export interface FirestoreRoleDoc {
   roleId: string;
   name: string;
   employeeName?: string;
+  email?: string;
   pin: string;
   description?: string;
   isOwner: boolean;
@@ -132,6 +133,7 @@ export async function saveOwnerAccessToFirestore(owner: OwnerAccess): Promise<bo
     roleId: 'owner',
     name: (owner.roleLabel || 'Propriétaire').slice(0, 80),
     employeeName: owner.name.slice(0, 100) || 'Admin STE BELHAJ SUD',
+    email: (owner.email || '').trim().toLowerCase().slice(0, 160),
     pin: owner.pin.slice(0, 32),
     description: 'Rôle Propriétaire / Admin principal.',
     isOwner: true,
@@ -155,11 +157,12 @@ export async function saveOwnerAccessToFirestore(owner: OwnerAccess): Promise<bo
 
 export async function saveEmployeeRoleToFirestore(
   emp: EmployeeAccess,
-  roleLabel?: string
+  roleLabel?: string,
+  roleIdOverride?: string
 ): Promise<boolean> {
   const uid = auth.currentUser?.uid;
   if (!uid) return false;
-  const safeRoleId = sanitizeDocSegment(emp.id || emp.role);
+  const safeRoleId = sanitizeDocSegment(roleIdOverride || emp.id || emp.role);
   const roleDocId = `${sanitizeDocSegment(uid)}_${safeRoleId}`;
   const rolePath = `roles/${roleDocId}`;
 
@@ -168,6 +171,7 @@ export async function saveEmployeeRoleToFirestore(
     roleId: safeRoleId,
     name: (roleLabel || emp.name || emp.role).slice(0, 80),
     employeeName: (emp.name || '').slice(0, 100),
+    email: (emp.email || '').trim().toLowerCase().slice(0, 160),
     pin: emp.code.slice(0, 32),
     description: `Rôle ${emp.role}`,
     isOwner: false,

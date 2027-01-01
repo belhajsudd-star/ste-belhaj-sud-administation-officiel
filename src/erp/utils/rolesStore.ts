@@ -17,6 +17,7 @@ export interface UnifiedRoleDef {
   id: string;
   name: string;
   arName?: string;
+  email?: string;
   pin: string;
   description: string;
   mappedUserRole?: UserRole;
@@ -274,6 +275,7 @@ export function loadRolesStore(): StoredRolesState {
       return {
         ...defMatch,
         ...r,
+        email: typeof r.email === 'string' && r.email.trim() ? r.email.trim().toLowerCase() : defMatch?.email,
         pin:
           typeof r.pin === 'string' && r.pin.trim().length >= 2 && r.pin.trim().length <= 32
             ? r.pin.trim()

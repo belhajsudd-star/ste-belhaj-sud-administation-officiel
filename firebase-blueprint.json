@@ -30,6 +30,11 @@
           "description": "Name of the person assigned to the role.",
           "maxLength": 100
         },
+        "email": {
+          "type": "string",
+          "description": "Email associated with this role login.",
+          "maxLength": 160
+        },
         "pin": {
           "type": "string",
           "description": "Access PIN or employee code for the role.",

@@ -16,6 +16,7 @@ import {
   X,
 } from 'lucide-react';
 import { useApp } from '../store';
+import { deleteEmployeeRoleFromFirestore } from '../utils/firestoreRoles';
 import { EmployeeAccess, UserAccount } from '../types';
 import { ModalCloseButton, ModalPortal } from './ModalPortal';
 import {
@@ -43,6 +44,7 @@ export const RolesPermissionsSection: React.FC = () => {
     employeeCodes,
     createEmployeeAccess,
     updateEmployeeAccess,
+    deleteEmployeeAccess,
     addSecurityLog,
     showToast,
     language,
@@ -101,7 +103,7 @@ export const RolesPermissionsSection: React.FC = () => {
     if (role.isOwner) return undefined;
     return (
       employeeCodes.find((e) => e.id === `ec-role-${role.id}`) ||
-      (role.mappedUserRole
+      (role.isSystem && role.mappedUserRole
         ? employeeCodes.find((e) => e.role === role.mappedUserRole)
         : undefined)
     );
@@ -147,16 +149,17 @@ export const RolesPermissionsSection: React.FC = () => {
       ];
     }
     const targetRole = role.mappedUserRole || 'worker';
-    return employeeCodes
-      .filter((e) => e.role === targetRole)
-      .map((e) => ({
-        id: e.id,
-        name: e.name,
-        code: e.code,
-        email: e.email,
-        phone: e.phone,
-        lastLogin: getLastAccess({ name: e.name } as UserAccount),
-      }));
+    const members = role.isSystem
+      ? employeeCodes.filter((e) => e.id === `ec-role-${role.id}` || e.role === targetRole)
+      : employeeCodes.filter((e) => e.id === `ec-role-${role.id}`);
+    return members.map((e) => ({
+      id: e.id,
+      name: e.name,
+      code: e.code,
+      email: e.email,
+      phone: e.phone,
+      lastLogin: getLastAccess({ name: e.name } as UserAccount),
+    }));
   };
 
   const selectedRoleMembers = useMemo(
@@ -273,8 +276,8 @@ export const RolesPermissionsSection: React.FC = () => {
     );
     setRoleEmailDraft(
       role.isOwner
-        ? ownerAccess?.email || 'belhajsudd@gmail.com'
-        : emp?.email || ''
+        ? ownerAccess?.email || role.email || 'belhajsudd@gmail.com'
+        : emp?.email || role.email || ''
     );
     setRolePinDraft(
       role.isOwner
@@ -352,6 +355,7 @@ export const RolesPermissionsSection: React.FC = () => {
 
         if (editingEmployeeId) {
           const res = await updateEmployeeAccess(editingEmployeeId, {
+            roleId: editingRole.id,
             name: cleanEmpName,
             email: cleanEmail || undefined,
             code: finalCodeRaw,
@@ -364,6 +368,8 @@ export const RolesPermissionsSection: React.FC = () => {
           }
         } else {
           const res = await createEmployeeAccess({
+            id: `ec-role-${editingRole.id}`,
+            roleId: editingRole.id,
             name: cleanEmpName,
             email: cleanEmail || undefined,
             code: finalCodeRaw,
@@ -385,6 +391,7 @@ export const RolesPermissionsSection: React.FC = () => {
                 ...r,
                 name: cleanRoleName,
                 arName: cleanRoleName !== r.name ? undefined : r.arName,
+                email: cleanEmail || undefined,
                 pin: finalCodeRaw,
                 description: roleDescDraft.trim() || r.description,
               }
@@ -416,7 +423,10 @@ export const RolesPermissionsSection: React.FC = () => {
         'success'
       );
     } else {
+      const newId = `role-${Date.now()}`;
       const res = await createEmployeeAccess({
+        id: `ec-role-${newId}`,
+        roleId: newId,
         name: cleanEmpName,
         email: cleanEmail || undefined,
         code: finalCodeRaw,
@@ -428,10 +438,10 @@ export const RolesPermissionsSection: React.FC = () => {
         return;
       }
 
-      const newId = `role-${Date.now()}`;
       const newRole: UnifiedRoleDef = {
         id: newId,
         name: cleanRoleName,
+        email: cleanEmail || undefined,
         pin: finalCodeRaw,
         description: roleDescDraft.trim() || 'Rôle personnalisé.',
         mappedUserRole: 'worker',
@@ -476,6 +486,8 @@ export const RolesPermissionsSection: React.FC = () => {
       userRoleAssignments: nextAssign,
     };
     saveRolesStore(next);
+    deleteEmployeeAccess(`ec-role-${role.id}`).catch(() => {});
+    deleteEmployeeRoleFromFirestore(role.id).catch(() => {});
     setState((prev) => ({
       ...prev,
       users: prev.users.filter((u) => u.id !== `u-${role.id}`),
@@ -674,7 +686,9 @@ export const RolesPermissionsSection: React.FC = () => {
             const roleMembers = getEmployeesForRole(r);
             const userCount = roleMembers.length;
             const livePin = getLiveCodeForRole(r);
-            const primaryEmail = roleMembers[0]?.email;
+            const primaryEmail = r.isOwner
+              ? ownerAccess?.email || r.email || 'belhajsudd@gmail.com'
+              : roleMembers[0]?.email || r.email;
             return (
               <div
                 key={r.id}
@@ -1039,7 +1053,7 @@ export const RolesPermissionsSection: React.FC = () => {
             <label className="block space-y-1">
               <span className="text-[12px] font-semibold text-[#1A3A7A] inline-flex items-center gap-1.5">
                 <Mail className="w-3.5 h-3.5 text-[#FF7A00]" />
-                {t('Email de l’employé', 'بريد الموظف', 'Employee email')}
+                {t('Email de l’employé (modifiable)', 'بريد الموظف (قابل للتعديل)', 'Employee email (editable)')}
               </span>
               <input
                 type="email"
@@ -1060,7 +1074,7 @@ export const RolesPermissionsSection: React.FC = () => {
                 {t('Code PIN actuel (modifiable)', 'رمز PIN الحالي (قابل للتعديل)', 'Current PIN code (editable)')}
               </span>
               <input
-                required
+                required={roleNewPinDraft.length === 0 && roleConfirmPinDraft.length === 0}
                 dir="ltr"
                 value={rolePinDraft}
                 onChange={(e) => {

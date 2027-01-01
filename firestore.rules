@@ -21,7 +21,7 @@ service cloud.firestore {
 
     function isValidRoleConfig(data, docId) {
       return data.keys().hasAll(['ownerUid', 'roleId', 'name', 'pin', 'isOwner', 'updatedAt'])
-        && data.keys().hasOnly(['ownerUid', 'roleId', 'name', 'employeeName', 'pin', 'description', 'isOwner', 'updatedAt'])
+        && data.keys().hasOnly(['ownerUid', 'roleId', 'name', 'employeeName', 'email', 'pin', 'description', 'isOwner', 'updatedAt'])
         && data.ownerUid is string
         && isValidId(data.ownerUid)
         && data.ownerUid == request.auth.uid
@@ -34,6 +34,7 @@ service cloud.firestore {
         && data.name.size() >= 1
         && data.name.size() <= 80
         && isOptionalBoundedString(data, 'employeeName', 100)
+        && isOptionalBoundedString(data, 'email', 160)
         && data.pin is string
         && data.pin.size() >= 2
         && data.pin.size() <= 32
@@ -80,7 +81,7 @@ service cloud.firestore {
         && isOwnerUid(resource.data.ownerUid)
         && request.resource.data.ownerUid == resource.data.ownerUid
         && request.resource.data.roleId == resource.data.roleId
-        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['name', 'employeeName', 'pin', 'description', 'isOwner', 'updatedAt'])
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['name', 'employeeName', 'email', 'pin', 'description', 'isOwner', 'updatedAt'])
         && isValidRoleConfig(request.resource.data, roleId);
       allow delete: if isValidId(roleId) && isOwnerUid(resource.data.ownerUid);
     }
