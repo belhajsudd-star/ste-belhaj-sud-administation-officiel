@@ -1,6 +1,12 @@
 import React, { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
 import * as XLSX from 'xlsx';
-import { sendPasswordResetEmail, signInWithEmailAndPassword } from 'firebase/auth';
+import {
+  User as FirebaseUser,
+  onAuthStateChanged,
+  sendPasswordResetEmail,
+  signInWithEmailAndPassword,
+  signOut,
+} from 'firebase/auth';
 import { auth } from '../firebase';
 import {
   AppState,
@@ -156,7 +162,7 @@ interface AppContextValue {
   setupAdmin: (email: string, password: string, confirmPassword: string) => Promise<{ ok: boolean; error?: string }>;
   loginAsAdmin: (email: string, password: string) => Promise<{ ok: boolean; error?: string }>;
   loginAsEmployee: (email: string, code: string) => Promise<{ ok: boolean; error?: string }>;
-  loginWithFirebaseIdToken: (idToken: string) => Promise<{ ok: boolean; error?: string }>;
+  loginWithFirebaseUser: (fbUser: FirebaseUser) => { ok: boolean; error?: string };
   sendFirebasePasswordReset: (email: string) => Promise<{ ok: boolean; error?: string }>;
   ownerAccess: OwnerAccess | null;
   updateOwnerAccess: (payload: {
@@ -315,6 +321,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const lastSyncedJsonRef = useRef<Record<string, string>>({});
   const isHydratingRef = useRef<boolean>(false);
   const pushInFlightRef = useRef<boolean>(false);
+  const firebaseSigningInRef = useRef<boolean>(false);
 
   authTokenRef.current = authToken;
   sessionUserRef.current = sessionUser;
@@ -735,13 +742,18 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
   }, []);
 
-  // Load initial auth status (checks whether first-run Admin password setup is required)
+  // Load initial auth status silently (skipped cleanly on static hosts like Vercel)
   useEffect(() => {
     let active = true;
     fetch('/api/auth/status')
-      .then((r) => r.json())
-      .then((data: { adminEmail?: string; adminSetupRequired?: boolean; envPasswordConfigured?: boolean }) => {
-        if (!active) return;
+      .then((r) => {
+        if (!r.ok || !(r.headers.get('content-type') || '').includes('application/json')) {
+          return null;
+        }
+        return r.json();
+      })
+      .then((data: { adminEmail?: string; adminSetupRequired?: boolean; envPasswordConfigured?: boolean } | null) => {
+        if (!active || !data) return;
         if (typeof data.adminEmail === 'string' && data.adminEmail.trim()) {
           setAdminEmail(data.adminEmail.trim());
         }
@@ -749,7 +761,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         setEnvPasswordConfigured(Boolean(data.envPasswordConfigured));
       })
       .catch(() => {
-        // Ignore network error on boot
+        // Ignore network error on static hosting (Vercel)
       })
       .finally(() => {
         if (active) setAuthStatusLoaded(true);
@@ -997,23 +1009,78 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
   };
 
-  const loginWithFirebaseIdToken = async (
-    idToken: string
-  ): Promise<{ ok: boolean; error?: string }> => {
-    try {
-      const { res, data } = await fetchJsonWithRetry('/api/auth/firebase/login', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ idToken }),
-      });
-      if (!res.ok) {
-        return { ok: false, error: data.error || 'Authentification Firebase refusée.' };
+  const finishFirebaseClientSession = useCallback(
+    (fbUser: FirebaseUser, showWelcomeToast = true) => {
+      const fbEmail = typeof fbUser.email === 'string' ? fbUser.email.trim() : '';
+      const fbPhone = typeof fbUser.phoneNumber === 'string' ? fbUser.phoneNumber.trim() : '';
+      const displayName =
+        (typeof fbUser.displayName === 'string' && fbUser.displayName.trim()) ||
+        (fbEmail ? 'Admin STE BELHAJ SUD' : fbPhone || 'Admin STE BELHAJ SUD');
+      const account: UserAccount = {
+        id: fbUser.uid || 'u-owner',
+        name: displayName,
+        role: 'owner',
+        roleLabel: 'Admin',
+        pin: '1111',
+        phone: fbPhone || '05 28 26 79 86',
+        email: fbEmail || undefined,
+        city: 'Agadir',
+        blocked: false,
+        fingerprintEnabled: false,
+        lastLogin: nowTimestamp(),
+        permissions: getLegacyMatrixForRole('owner', taskPermissionsRef.current),
+      };
+      const latestRoles = loadRolesStore();
+      const landing = defaultLandingPage(account.role, taskPermissionsRef.current, account, latestRoles);
+      resetExitAttempt();
+      allowExitRef.current = false;
+      authTokenRef.current = null;
+      sessionUserRef.current = account;
+      setAuthToken(null);
+      setSessionUser(account);
+      setCurrentUserId(account.id);
+      if (fbEmail) {
+        setAdminEmail(fbEmail);
       }
-      finishAuthenticatedSession(data as any);
-      return { ok: true };
-    } catch {
-      return { ok: false, error: 'Connexion au service local interrompue. Réessayez.' };
+      setActivePageRaw(landing);
+      if (typeof window !== 'undefined' && window.history) {
+        depthRef.current = 1;
+        window.history.replaceState(
+          { __sbsNav: true, isSentinel: false, page: landing, depth: 1 },
+          ''
+        );
+      }
+      if (showWelcomeToast) {
+        showToast(
+          tr(
+            languageRef.current,
+            `Bienvenue ${account.name}`,
+            `مرحبًا ${account.name}`,
+            `Welcome ${account.name}`
+          ),
+          'success'
+        );
+      }
+    },
+    [resetExitAttempt, showToast]
+  );
+
+  // Restore Firebase Auth client session across refreshes (works on Vercel with no backend)
+  useEffect(() => {
+    const unsubscribe = onAuthStateChanged(auth, (fbUser) => {
+      if (fbUser && !firebaseSigningInRef.current && !sessionUserRef.current && !authTokenRef.current) {
+        finishFirebaseClientSession(fbUser, false);
+      }
+    });
+    return () => unsubscribe();
+  }, [finishFirebaseClientSession]);
+
+  const loginWithFirebaseUser = (fbUser: FirebaseUser): { ok: boolean; error?: string } => {
+    if (!fbUser) {
+      return { ok: false, error: 'Session Firebase introuvable.' };
     }
+    finishFirebaseClientSession(fbUser, true);
+    return { ok: true };
   };
 
   const loginAsAdmin = async (
@@ -1021,47 +1088,51 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     password: string
   ): Promise<{ ok: boolean; error?: string }> => {
     const cleanEmail = email.trim().toLowerCase();
-    // 1. Try Firebase Auth first (supports passwords updated via sendPasswordResetEmail)
+    firebaseSigningInRef.current = true;
     try {
       const cred = await signInWithEmailAndPassword(auth, cleanEmail, password);
-      const idToken = await cred.user.getIdToken();
-      return await loginWithFirebaseIdToken(idToken);
+      finishFirebaseClientSession(cred.user, true);
+      return { ok: true };
     } catch (err: any) {
       const code = typeof err?.code === 'string' ? err.code : '';
-      // If Firebase Auth Email/Password isn't enabled yet or account isn't created in Firebase yet,
-      // allow fallback to existing server password verification so Admin is never locked out.
-      if (
-        code !== 'auth/operation-not-allowed' &&
-        code !== 'auth/user-not-found' &&
-        code !== 'auth/invalid-credential' &&
-        code !== 'auth/configuration-not-found'
-      ) {
-        if (code === 'auth/too-many-requests') {
-          return { ok: false, error: 'Trop de tentatives. Patientez quelques minutes.' };
-        }
-        if (code === 'auth/invalid-email') {
-          return { ok: false, error: 'Email incorrect' };
-        }
-        if (code === 'auth/wrong-password') {
-          return { ok: false, error: 'Code incorrect' };
-        }
+      if (code === 'auth/invalid-email') {
+        return { ok: false, error: 'Email incorrect' };
       }
-    }
-
-    try {
-      const { res, data } = await fetchJsonWithRetry('/api/auth/admin/login', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ email: cleanEmail, password }),
-      });
-      if (!res.ok) {
-        if (data.setupRequired) setAdminSetupRequired(true);
-        return { ok: false, error: data.error || 'Code incorrect' };
+      if (code === 'auth/wrong-password') {
+        return { ok: false, error: 'Code incorrect' };
       }
-      finishAuthenticatedSession(data as any);
-      return { ok: true };
-    } catch {
-      return { ok: false, error: 'Connexion au service local interrompue. Vérifiez que l’application est active puis réessayez.' };
+      if (code === 'auth/invalid-credential') {
+        return { ok: false, error: 'Email ou mot de passe incorrect' };
+      }
+      if (code === 'auth/user-not-found') {
+        return { ok: false, error: 'Aucun compte trouvé avec cet email' };
+      }
+      if (code === 'auth/user-disabled') {
+        return { ok: false, error: 'Ce compte est désactivé.' };
+      }
+      if (code === 'auth/too-many-requests') {
+        return { ok: false, error: 'Trop de tentatives. Patientez quelques minutes.' };
+      }
+      if (code === 'auth/operation-not-allowed' || code === 'auth/configuration-not-found') {
+        return {
+          ok: false,
+          error:
+            'Activez « Email/Password » dans la console Firebase (Authentication → Sign-in method).',
+        };
+      }
+      if (code === 'auth/unauthorized-domain') {
+        return {
+          ok: false,
+          error:
+            'Ajoutez le domaine du site dans Firebase Console (Authentication → Settings → Authorized domains).',
+        };
+      }
+      if (code === 'auth/network-request-failed') {
+        return { ok: false, error: 'Erreur réseau. Vérifiez votre connexion internet.' };
+      }
+      return { ok: false, error: 'Email ou mot de passe incorrect' };
+    } finally {
+      firebaseSigningInRef.current = false;
     }
   };
 
@@ -1319,6 +1390,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         headers: { Authorization: `Bearer ${token}` },
       }).catch(() => {});
     }
+    signOut(auth).catch(() => {});
     resetExitAttempt();
     allowExitRef.current = false;
     clearSessionState();
@@ -1675,7 +1747,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         setupAdmin,
         loginAsAdmin,
         loginAsEmployee,
-        loginWithFirebaseIdToken,
+        loginWithFirebaseUser,
         sendFirebasePasswordReset,
         ownerAccess,
         updateOwnerAccess,

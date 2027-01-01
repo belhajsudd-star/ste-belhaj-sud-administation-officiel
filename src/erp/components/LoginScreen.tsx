@@ -46,7 +46,7 @@ export const LoginScreen: React.FC = () => {
   const {
     adminEmail,
     loginAsAdmin,
-    loginWithFirebaseIdToken,
+    loginWithFirebaseUser,
     sendFirebasePasswordReset,
     language,
     t,
@@ -115,7 +115,7 @@ export const LoginScreen: React.FC = () => {
     setSubmitting(false);
 
     if (!res.ok) {
-      setError(res.error || 'Code incorrect');
+      setError(res.error || 'Email ou mot de passe incorrect');
     }
   };
 
@@ -251,10 +251,9 @@ export const LoginScreen: React.FC = () => {
     setForgotBusy(true);
     try {
       const cred = await confirmationResult.confirm(cleanCode);
-      const idToken = await cred.user.getIdToken();
-      const res = await loginWithFirebaseIdToken(idToken);
+      const res = loginWithFirebaseUser(cred.user);
       if (!res.ok) {
-        setForgotError(res.error || 'Ce numéro n’est pas autorisé.');
+        setForgotError(res.error || 'Connexion SMS impossible.');
         return;
       }
       closeForgotModal();
