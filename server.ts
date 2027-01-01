@@ -780,7 +780,10 @@ const postOtpWebhook = async (
       return {
         ok: false,
         data: parsed,
-        error: 'Le service Email / WhatsApp a retourné une erreur.',
+        error:
+          response.status === 404
+            ? 'Le lien Google Apps Script renvoie 404 : réglez « Qui a accès : Tout le monde » lors du déploiement dans script.google.com et vérifiez l’URL /exec.'
+            : 'Le service Email / WhatsApp a retourné une erreur.',
       };
     }
     return { ok: true, data: parsed };
@@ -820,7 +823,7 @@ app.post('/api/auth/otp/send', async (req, res) => {
     return;
   }
 
-  if (!checkOtpRateLimit(`send:${cleanEmail}`, 5, 5 * 60 * 1000)) {
+  if (!checkOtpRateLimit(`send:${cleanEmail}`, 100, 60 * 60 * 1000)) {
     res.status(429).json({
       ok: false,
       error: 'Trop de demandes. Patientez quelques minutes avant de réessayer.',
@@ -890,7 +893,7 @@ app.post('/api/auth/otp/verify', async (req, res) => {
     return;
   }
 
-  if (!checkOtpRateLimit(`verify:${cleanEmail}`, 10, 5 * 60 * 1000)) {
+  if (!checkOtpRateLimit(`verify:${cleanEmail}`, 100, 60 * 60 * 1000)) {
     res.status(429).json({
       ok: false,
       success: false,
@@ -1046,7 +1049,7 @@ app.post('/api/auth/admin/forgot/send', async (req, res) => {
   }
 
   const rateKey = `admin-reset-send:${parsed.kind === 'email' ? parsed.email : parsed.phone}`;
-  if (!checkOtpRateLimit(rateKey, 5, 5 * 60 * 1000)) {
+  if (!checkOtpRateLimit(rateKey, 100, 60 * 60 * 1000)) {
     res.status(429).json({
       ok: false,
       error: 'Trop de demandes. Patientez quelques minutes avant de réessayer.',
@@ -1128,7 +1131,7 @@ app.post('/api/auth/admin/forgot/verify', async (req, res) => {
   }
 
   const rateKey = `admin-reset-verify:${parsed.kind === 'email' ? parsed.email : parsed.phone}`;
-  if (!checkOtpRateLimit(rateKey, 10, 5 * 60 * 1000)) {
+  if (!checkOtpRateLimit(rateKey, 100, 60 * 60 * 1000)) {
     res.status(429).json({
       ok: false,
       success: false,
