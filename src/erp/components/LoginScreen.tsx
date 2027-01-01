@@ -1,4 +1,9 @@
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
+import {
+  ConfirmationResult,
+  RecaptchaVerifier,
+  signInWithPhoneNumber,
+} from 'firebase/auth';
 import {
   ArrowLeft,
   ArrowRight,
@@ -8,35 +13,41 @@ import {
   KeyRound,
   Lock,
   Mail,
+  Phone,
   ShieldCheck,
   Truck,
   Wrench,
   X,
 } from 'lucide-react';
+import { auth } from '../../firebase';
 import { useApp } from '../store';
 import { isRtlLanguage } from '../i18n';
 import { LanguageSwitcher } from './LanguageSwitcher';
 import { MotorxiaLogo } from './Brand';
 
-type ForgotStep = 'target' | 'code' | 'reset';
+type ForgotChannel = 'email' | 'phone';
 
-const normalizeWhatsAppPhone = (raw: string): string => {
-  let digits = raw.replace(/[^\d]/g, '');
+const toE164Phone = (raw: string): string => {
+  const digits = raw.replace(/[^\d]/g, '');
+  if (!digits) return '';
   if (digits.startsWith('00212')) {
-    digits = digits.slice(2);
-  } else if (digits.length === 10 && digits.startsWith('0')) {
-    digits = `212${digits.slice(1)}`;
+    return `+${digits.slice(2)}`;
   }
-  return digits;
+  if (digits.length === 10 && digits.startsWith('0')) {
+    return `+212${digits.slice(1)}`;
+  }
+  if (digits.startsWith('212')) {
+    return `+${digits}`;
+  }
+  return `+${digits}`;
 };
 
 export const LoginScreen: React.FC = () => {
   const {
     adminEmail,
     loginAsAdmin,
-    sendAdminForgotCode,
-    verifyAdminForgotCode,
-    resetAdminForgotPassword,
+    loginWithFirebaseIdToken,
+    sendFirebasePasswordReset,
     language,
     t,
   } = useApp();
@@ -47,28 +58,47 @@ export const LoginScreen: React.FC = () => {
   const [showPassword, setShowPassword] = useState<boolean>(false);
   const [submitting, setSubmitting] = useState<boolean>(false);
   const [error, setError] = useState<string>('');
-  const [successMessage, setSuccessMessage] = useState<string>('');
 
-  // Forgot password modal state
+  // Forgot password / Firebase Phone Auth modal state
   const [forgotOpen, setForgotOpen] = useState<boolean>(false);
-  const [forgotStep, setForgotStep] = useState<ForgotStep>('target');
-  const [forgotTarget, setForgotTarget] = useState<string>('');
+  const [forgotChannel, setForgotChannel] = useState<ForgotChannel>('email');
   const [forgotEmail, setForgotEmail] = useState<string>('');
   const [forgotPhone, setForgotPhone] = useState<string>('');
-  const [forgotCode, setForgotCode] = useState<string>('');
-  const [forgotResetToken, setForgotResetToken] = useState<string>('');
-  const [forgotNewPassword, setForgotNewPassword] = useState<string>('');
-  const [forgotConfirmPassword, setForgotConfirmPassword] = useState<string>('');
-  const [showForgotNew, setShowForgotNew] = useState<boolean>(false);
+  const [smsCode, setSmsCode] = useState<string>('');
+  const [smsSent, setSmsSent] = useState<boolean>(false);
+  const [confirmationResult, setConfirmationResult] = useState<ConfirmationResult | null>(null);
   const [forgotBusy, setForgotBusy] = useState<boolean>(false);
   const [forgotError, setForgotError] = useState<string>('');
+  const [forgotSuccess, setForgotSuccess] = useState<string>('');
+
+  const recaptchaRef = useRef<RecaptchaVerifier | null>(null);
+  const recaptchaContainerRef = useRef<HTMLDivElement | null>(null);
 
   const isArabic = isRtlLanguage(language);
+
+  const cleanupRecaptcha = () => {
+    if (recaptchaRef.current) {
+      try {
+        recaptchaRef.current.clear();
+      } catch {
+        // Ignore clear error if already unmounted
+      }
+      recaptchaRef.current = null;
+    }
+    if (recaptchaContainerRef.current) {
+      recaptchaContainerRef.current.innerHTML = '';
+    }
+  };
+
+  useEffect(() => {
+    return () => {
+      cleanupRecaptcha();
+    };
+  }, []);
 
   const handleLoginSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError('');
-    setSuccessMessage('');
 
     const cleanEmail = email.trim();
     if (!cleanEmail) {
@@ -89,117 +119,155 @@ export const LoginScreen: React.FC = () => {
     }
   };
 
-  const openForgotModal = () => {
-    setForgotTarget(email.trim());
-    setForgotEmail('');
+  const openForgotModal = (channel: ForgotChannel = 'email') => {
+    cleanupRecaptcha();
+    setForgotChannel(channel);
+    setForgotEmail(email.trim());
     setForgotPhone('');
-    setForgotCode('');
-    setForgotResetToken('');
-    setForgotNewPassword('');
-    setForgotConfirmPassword('');
-    setShowForgotNew(false);
+    setSmsCode('');
+    setSmsSent(false);
+    setConfirmationResult(null);
     setForgotError('');
-    setForgotStep('target');
+    setForgotSuccess('');
+    setForgotBusy(false);
     setForgotOpen(true);
   };
 
   const closeForgotModal = () => {
+    cleanupRecaptcha();
     setForgotOpen(false);
+    setSmsSent(false);
+    setSmsCode('');
+    setConfirmationResult(null);
     setForgotError('');
+    setForgotSuccess('');
     setForgotBusy(false);
   };
 
-  const handleForgotSend = async (e: React.FormEvent) => {
+  const switchForgotChannel = (channel: ForgotChannel) => {
+    cleanupRecaptcha();
+    setForgotChannel(channel);
+    setForgotError('');
+    setForgotSuccess('');
+    setSmsSent(false);
+    setSmsCode('');
+    setConfirmationResult(null);
+  };
+
+  const handleForgotEmailSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setForgotError('');
+    setForgotSuccess('');
 
-    const raw = forgotTarget.trim();
-    if (!raw) {
-      setForgotError('Entrez votre Email ou votre Numéro WhatsApp.');
+    const cleanEmail = forgotEmail.trim();
+    if (!cleanEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
+      setForgotError('Veuillez entrer un Email valide.');
       return;
     }
 
-    let preparedTarget = raw;
-    if (!raw.includes('@')) {
-      const normalized = normalizeWhatsAppPhone(raw);
-      if (normalized.length < 8 || normalized.length > 15) {
-        setForgotError('Veuillez entrer un numéro WhatsApp valide (ex: 212659860922).');
+    setForgotBusy(true);
+    const res = await sendFirebasePasswordReset(cleanEmail);
+    setForgotBusy(false);
+
+    if (!res.ok) {
+      setForgotError(res.error || 'Impossible d’envoyer le lien de réinitialisation.');
+      return;
+    }
+
+    setForgotSuccess('Un lien de réinitialisation a été envoyé à votre email');
+  };
+
+  const handleSendSms = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setForgotError('');
+    setForgotSuccess('');
+
+    const e164 = toE164Phone(forgotPhone);
+    const digitsOnly = e164.replace(/[^\d]/g, '');
+    if (digitsOnly.length < 10 || digitsOnly.length > 15) {
+      setForgotError('Veuillez entrer un numéro valide (ex : 0659860922 ou +212659860922).');
+      return;
+    }
+    setForgotPhone(e164);
+
+    if (!recaptchaContainerRef.current) {
+      setForgotError('Vérification reCAPTCHA indisponible. Réessayez.');
+      return;
+    }
+
+    setForgotBusy(true);
+    try {
+      cleanupRecaptcha();
+      const verifier = new RecaptchaVerifier(auth, recaptchaContainerRef.current, {
+        size: 'invisible',
+      });
+      recaptchaRef.current = verifier;
+      const result = await signInWithPhoneNumber(auth, e164, verifier);
+      setConfirmationResult(result);
+      setSmsSent(true);
+      setSmsCode('');
+      setForgotSuccess('Un code SMS a été envoyé à votre numéro.');
+    } catch (err: any) {
+      cleanupRecaptcha();
+      const code = typeof err?.code === 'string' ? err.code : '';
+      if (code === 'auth/operation-not-allowed') {
+        setForgotError(
+          'Activez « Phone » dans la console Firebase (Authentication → Sign-in method) puis réessayez.'
+        );
+      } else if (code === 'auth/invalid-phone-number') {
+        setForgotError('Numéro de téléphone invalide (ex : +212659860922).');
+      } else if (code === 'auth/too-many-requests') {
+        setForgotError('Trop de demandes SMS. Patientez quelques minutes.');
+      } else if (code === 'auth/billing-not-enabled') {
+        setForgotError(
+          'Pour les SMS réels Firebase, activez la facturation Blaze ou utilisez un numéro de test dans Firebase Console.'
+        );
+      } else if (code === 'auth/unauthorized-domain' || code === 'auth/captcha-check-failed') {
+        setForgotError(
+          'Ajoutez le domaine de l’application dans Firebase Console (Authentication → Settings → Authorized domains).'
+        );
+      } else {
+        setForgotError('Impossible d’envoyer le code SMS pour le moment.');
+      }
+    } finally {
+      setForgotBusy(false);
+    }
+  };
+
+  const handleVerifySms = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setForgotError('');
+
+    if (!confirmationResult) {
+      setForgotError('Veuillez d’abord demander un code SMS.');
+      return;
+    }
+    const cleanCode = smsCode.trim();
+    if (!/^\d{6}$/.test(cleanCode)) {
+      setForgotError('Veuillez entrer le code SMS à 6 chiffres.');
+      return;
+    }
+
+    setForgotBusy(true);
+    try {
+      const cred = await confirmationResult.confirm(cleanCode);
+      const idToken = await cred.user.getIdToken();
+      const res = await loginWithFirebaseIdToken(idToken);
+      if (!res.ok) {
+        setForgotError(res.error || 'Ce numéro n’est pas autorisé.');
         return;
       }
-      preparedTarget = normalized;
-      setForgotTarget(normalized);
+      closeForgotModal();
+    } catch (err: any) {
+      const code = typeof err?.code === 'string' ? err.code : '';
+      if (code === 'auth/invalid-verification-code' || code === 'auth/code-expired') {
+        setForgotError('Code SMS incorrect ou expiré.');
+      } else {
+        setForgotError('Code incorrect');
+      }
+    } finally {
+      setForgotBusy(false);
     }
-
-    setForgotBusy(true);
-    const res = await sendAdminForgotCode(preparedTarget);
-    setForgotBusy(false);
-
-    if (!res.ok) {
-      setForgotError(res.error || 'Impossible d’envoyer le code.');
-      return;
-    }
-
-    setForgotEmail(res.email || (preparedTarget.includes('@') ? preparedTarget.toLowerCase() : ''));
-    setForgotPhone(res.phone || (!preparedTarget.includes('@') ? preparedTarget : ''));
-    setForgotCode('');
-    setForgotStep('code');
-  };
-
-  const handleForgotVerify = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setForgotError('');
-
-    const cleanCode = forgotCode.trim();
-    if (!cleanCode) {
-      setForgotError('Code incorrect');
-      return;
-    }
-
-    setForgotBusy(true);
-    const res = await verifyAdminForgotCode(forgotTarget.trim(), forgotEmail, forgotPhone, cleanCode);
-    setForgotBusy(false);
-
-    if (!res.ok || !res.resetToken) {
-      setForgotError(res.error || 'Code incorrect');
-      return;
-    }
-
-    setForgotResetToken(res.resetToken);
-    setForgotNewPassword('');
-    setForgotConfirmPassword('');
-    setForgotStep('reset');
-  };
-
-  const handleForgotReset = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setForgotError('');
-
-    if (forgotNewPassword.trim().length < 4) {
-      setForgotError('Le nouveau mot de passe doit contenir au moins 4 caractères.');
-      return;
-    }
-    if (forgotNewPassword.trim() !== forgotConfirmPassword.trim()) {
-      setForgotError('Les mots de passe ne correspondent pas.');
-      return;
-    }
-
-    setForgotBusy(true);
-    const res = await resetAdminForgotPassword(
-      forgotResetToken,
-      forgotNewPassword.trim(),
-      forgotConfirmPassword.trim()
-    );
-    setForgotBusy(false);
-
-    if (!res.ok) {
-      setForgotError(res.error || 'Erreur lors de la sauvegarde.');
-      return;
-    }
-
-    setForgotOpen(false);
-    setPassword('');
-    setError('');
-    setSuccessMessage('Mot de passe changé, connectez-vous avec le nouveau code');
   };
 
   return (
@@ -300,13 +368,6 @@ export const LoginScreen: React.FC = () => {
           </div>
 
           <form onSubmit={handleLoginSubmit} className="space-y-4">
-            {successMessage && (
-              <div className="px-3.5 py-2.5 rounded-xl bg-[#ECFDF5] border border-[#16A34A]/35 text-[#15803D] text-xs font-bold flex items-center gap-2">
-                <Check className="w-4 h-4 shrink-0" />
-                <span>{successMessage}</span>
-              </div>
-            )}
-
             <div>
               <label
                 htmlFor="mx-admin-email"
@@ -382,20 +443,29 @@ export const LoginScreen: React.FC = () => {
               {isArabic ? <ArrowLeft className="w-5 h-5" /> : <ArrowRight className="w-5 h-5" />}
             </button>
 
-            <div className="text-center pt-1">
+            <div className="flex flex-wrap items-center justify-center gap-x-4 gap-y-2 pt-1 text-sm">
               <button
                 type="button"
-                onClick={openForgotModal}
-                className="text-sm font-semibold text-[#1A3A7A] hover:text-[#0F2A4A] hover:underline cursor-pointer transition-colors"
+                onClick={() => openForgotModal('email')}
+                className="font-semibold text-[#1A3A7A] hover:text-[#0F2A4A] hover:underline cursor-pointer transition-colors"
               >
                 Mot de passe oublié ?
+              </button>
+              <span className="text-[#CBD5E1]">•</span>
+              <button
+                type="button"
+                onClick={() => openForgotModal('phone')}
+                className="font-semibold text-[#FF7A00] hover:text-[#E86E00] hover:underline cursor-pointer transition-colors inline-flex items-center gap-1"
+              >
+                <Phone className="w-3.5 h-3.5" />
+                <span>Connexion SMS</span>
               </button>
             </div>
           </form>
         </div>
       </section>
 
-      {/* Admin Forgot Password Modal (Email / WhatsApp OTP -> Verify -> New Password) */}
+      {/* Firebase Auth Modal: Email Reset + Phone SMS Auth */}
       {forgotOpen && (
         <div
           dir={isArabic ? 'rtl' : 'ltr'}
@@ -409,12 +479,12 @@ export const LoginScreen: React.FC = () => {
             <div className="flex items-start justify-between gap-3">
               <div>
                 <h3 className="text-[18px] font-bold text-[#0F2A4A]">
-                  Mot de passe oublié ?
+                  {forgotChannel === 'email' ? 'Mot de passe oublié ?' : 'Connexion par SMS'}
                 </h3>
                 <p className="text-xs text-[#64748B] mt-0.5">
-                  {forgotStep === 'target' && 'Entrez votre Email ou votre Numéro WhatsApp'}
-                  {forgotStep === 'code' && 'Entrez le code reçu par Email ou WhatsApp'}
-                  {forgotStep === 'reset' && 'Choisissez votre nouveau mot de passe Admin'}
+                  {forgotChannel === 'email'
+                    ? 'Recevez un lien de réinitialisation par Email.'
+                    : 'Recevez un code SMS Firebase sur votre téléphone.'}
                 </p>
               </div>
               <button
@@ -427,206 +497,193 @@ export const LoginScreen: React.FC = () => {
               </button>
             </div>
 
-            <div className="grid grid-cols-3 gap-2">
-              {[
-                { key: 'target' as const, label: '1. Envoi' },
-                { key: 'code' as const, label: '2. Code' },
-                { key: 'reset' as const, label: '3. Nouveau' },
-              ].map((s, idx) => {
-                const currentIdx = forgotStep === 'target' ? 0 : forgotStep === 'code' ? 1 : 2;
-                const active = idx === currentIdx;
-                const done = idx < currentIdx;
-                return (
-                  <div
-                    key={s.key}
-                    className={`rounded-lg py-1.5 text-center text-[11px] font-bold border ${
-                      active
-                        ? 'bg-[#1A3A7A] border-[#1A3A7A] text-white'
-                        : done
-                          ? 'bg-[#EEF2F7] border-[#1A3A7A]/30 text-[#1A3A7A]'
-                          : 'bg-[#F8FAFC] border-[#E2EAF4] text-[#94A3B8]'
-                    }`}
-                  >
-                    {s.label}
-                  </div>
-                );
-              })}
+            {/* Two Options Switcher: Email / Téléphone */}
+            <div className="grid grid-cols-2 gap-2 p-1 rounded-xl bg-[#F2F6FC] border border-[#D6E2F0]">
+              <button
+                type="button"
+                onClick={() => switchForgotChannel('email')}
+                className={`py-2.5 px-3 rounded-lg text-xs font-bold inline-flex items-center justify-center gap-1.5 cursor-pointer transition-all ${
+                  forgotChannel === 'email'
+                    ? 'bg-[#1A3A7A] text-white shadow-sm'
+                    : 'text-[#5A6B7A] hover:text-[#1A3A7A]'
+                }`}
+              >
+                <Mail className="w-3.5 h-3.5 shrink-0" />
+                <span>Email</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => switchForgotChannel('phone')}
+                className={`py-2.5 px-3 rounded-lg text-xs font-bold inline-flex items-center justify-center gap-1.5 cursor-pointer transition-all ${
+                  forgotChannel === 'phone'
+                    ? 'bg-[#FF7A00] text-white shadow-sm'
+                    : 'text-[#5A6B7A] hover:text-[#1A3A7A]'
+                }`}
+              >
+                <Phone className="w-3.5 h-3.5 shrink-0" />
+                <span>Téléphone (SMS)</span>
+              </button>
             </div>
 
-            {forgotStep === 'target' && (
-              <form onSubmit={handleForgotSend} className="space-y-4">
-                <div>
-                  <label
-                    htmlFor="mx-forgot-target"
-                    className="block text-xs font-semibold text-[#1A3A7A] uppercase mb-2"
-                  >
-                    Email ou Téléphone
-                  </label>
-                  <input
-                    id="mx-forgot-target"
-                    type="text"
-                    value={forgotTarget}
-                    onChange={(e) => {
-                      setForgotError('');
-                      setForgotTarget(e.target.value);
-                    }}
-                    onBlur={() => {
-                      const raw = forgotTarget.trim();
-                      if (raw && !raw.includes('@')) {
-                        const normalized = normalizeWhatsAppPhone(raw);
-                        if (normalized) setForgotTarget(normalized);
-                      }
-                    }}
-                    placeholder="belhajsudd@gmail.com ou 0659860922"
-                    dir="ltr"
-                    className="w-full bg-white border-2 border-[#D6E2F0] focus:border-[#1A3A7A] rounded-xl px-4 py-3 text-sm font-medium text-[#0F2A4A] outline-none focus:ring-4 focus:ring-[#1A3A7A]/10 transition-all"
-                  />
-                </div>
+            {/* Invisible reCAPTCHA mount point for Firebase Phone Auth */}
+            <div ref={recaptchaContainerRef} />
 
-                {forgotError && (
-                  <p className="text-xs text-[#C2410C] font-semibold bg-[#FFF4E8] border border-[#FF7A00]/35 rounded-xl py-2.5 px-3">
-                    {forgotError}
-                  </p>
-                )}
-
-                <button
-                  type="submit"
-                  disabled={forgotBusy}
-                  className="w-full bg-[#1A3A7A] hover:bg-[#0F2A4A] disabled:opacity-60 text-white text-sm font-bold py-3.5 rounded-xl cursor-pointer transition-colors"
-                >
-                  {forgotBusy ? 'Envoi en cours...' : 'Envoyer le code'}
-                </button>
-              </form>
-            )}
-
-            {forgotStep === 'code' && (
-              <form onSubmit={handleForgotVerify} className="space-y-4">
-                <div className="px-3.5 py-2.5 rounded-xl bg-[#F2F6FC] border border-[#D6E2F0] text-xs font-semibold text-[#1A3A7A]">
-                  Entrez le code reçu par Email ou WhatsApp
-                </div>
-
-                <div>
-                  <label
-                    htmlFor="mx-forgot-code"
-                    className="flex items-center gap-1.5 text-xs font-semibold text-[#1A3A7A] uppercase mb-2"
-                  >
-                    <KeyRound className="w-3.5 h-3.5 text-[#FF7A00]" />
-                    <span>CODE DE CONFIRMATION</span>
-                  </label>
-                  <input
-                    id="mx-forgot-code"
-                    type="text"
-                    inputMode="numeric"
-                    autoComplete="one-time-code"
-                    value={forgotCode}
-                    onChange={(e) => {
-                      setForgotError('');
-                      setForgotCode(e.target.value);
-                    }}
-                    placeholder="123456"
-                    dir="ltr"
-                    className="w-full bg-white border-2 border-[#D6E2F0] focus:border-[#1A3A7A] rounded-xl px-4 py-3 text-center text-lg font-bold tracking-[0.25em] text-[#0F2A4A] outline-none focus:ring-4 focus:ring-[#1A3A7A]/10 transition-all"
-                  />
-                </div>
-
-                {forgotError && (
-                  <p className="text-xs text-[#C2410C] font-semibold bg-[#FFF4E8] border border-[#FF7A00]/35 rounded-xl py-2.5 px-3">
-                    {forgotError}
-                  </p>
-                )}
-
-                <div className="flex gap-2">
+            {forgotChannel === 'email' ? (
+              forgotSuccess ? (
+                <div className="space-y-4">
+                  <div className="p-4 rounded-xl bg-[#ECFDF5] border border-[#16A34A]/35 text-[#15803D] text-sm font-semibold flex items-center gap-2.5">
+                    <Check className="w-5 h-5 shrink-0" />
+                    <span>{forgotSuccess}</span>
+                  </div>
                   <button
                     type="button"
-                    onClick={() => {
-                      setForgotError('');
-                      setForgotStep('target');
-                    }}
-                    className="w-1/3 border border-[#D6E2F0] text-[#5A6B7A] hover:bg-[#F2F6FC] text-sm font-semibold py-3 rounded-xl cursor-pointer transition-colors"
+                    onClick={closeForgotModal}
+                    className="w-full bg-[#1A3A7A] hover:bg-[#0F2A4A] text-white text-sm font-bold py-3.5 rounded-xl cursor-pointer transition-colors"
                   >
-                    Retour
+                    Retour à la connexion
                   </button>
+                </div>
+              ) : (
+                <form onSubmit={handleForgotEmailSubmit} className="space-y-4">
+                  <div>
+                    <label
+                      htmlFor="mx-forgot-email"
+                      className="flex items-center gap-2 text-xs font-semibold text-[#1A3A7A] uppercase mb-2"
+                    >
+                      <Mail className="w-4 h-4 text-[#FF7A00]" />
+                      <span>Email</span>
+                    </label>
+                    <input
+                      id="mx-forgot-email"
+                      type="email"
+                      autoComplete="email"
+                      value={forgotEmail}
+                      onChange={(e) => {
+                        setForgotError('');
+                        setForgotEmail(e.target.value);
+                      }}
+                      placeholder={adminEmail || 'belhajsudd@gmail.com'}
+                      dir="ltr"
+                      className="w-full bg-white border-2 border-[#D6E2F0] focus:border-[#1A3A7A] rounded-xl px-4 py-3 text-sm font-medium text-[#0F2A4A] outline-none focus:ring-4 focus:ring-[#1A3A7A]/10 transition-all"
+                    />
+                  </div>
+
+                  {forgotError && (
+                    <p className="text-xs text-[#C2410C] font-semibold bg-[#FFF4E8] border border-[#FF7A00]/35 rounded-xl py-2.5 px-3">
+                      {forgotError}
+                    </p>
+                  )}
+
                   <button
                     type="submit"
                     disabled={forgotBusy}
-                    className="flex-1 bg-[#1A3A7A] hover:bg-[#0F2A4A] disabled:opacity-60 text-white text-sm font-bold py-3 rounded-xl cursor-pointer transition-colors"
+                    className="w-full bg-[#1A3A7A] hover:bg-[#0F2A4A] disabled:opacity-60 text-white text-sm font-bold py-3.5 rounded-xl cursor-pointer transition-colors"
                   >
-                    {forgotBusy ? 'Vérification...' : 'Vérifier le code'}
+                    {forgotBusy ? 'Envoi en cours...' : 'Envoyer le lien'}
                   </button>
-                </div>
-              </form>
-            )}
-
-            {forgotStep === 'reset' && (
-              <form onSubmit={handleForgotReset} className="space-y-4">
-                <div>
-                  <label
-                    htmlFor="mx-forgot-new-password"
-                    className="block text-xs font-semibold text-[#1A3A7A] uppercase mb-2"
-                  >
-                    Nouveau mot de passe
-                  </label>
-                  <div className="bg-white border-2 border-[#D6E2F0] focus-within:border-[#1A3A7A] rounded-xl flex items-center px-4 py-3 focus-within:ring-4 focus-within:ring-[#1A3A7A]/10 transition-all">
+                </form>
+              )
+            ) : (
+              <div className="space-y-4">
+                <form onSubmit={handleSendSms} className="space-y-4">
+                  <div>
+                    <label
+                      htmlFor="mx-forgot-phone"
+                      className="flex items-center gap-2 text-xs font-semibold text-[#1A3A7A] uppercase mb-2"
+                    >
+                      <Phone className="w-4 h-4 text-[#FF7A00]" />
+                      <span>Numéro de téléphone</span>
+                    </label>
                     <input
-                      id="mx-forgot-new-password"
-                      type={showForgotNew ? 'text' : 'password'}
-                      autoComplete="new-password"
-                      value={forgotNewPassword}
+                      id="mx-forgot-phone"
+                      type="tel"
+                      inputMode="tel"
+                      autoComplete="tel"
+                      value={forgotPhone}
                       onChange={(e) => {
                         setForgotError('');
-                        setForgotNewPassword(e.target.value);
+                        setForgotSuccess('');
+                        setForgotPhone(e.target.value);
+                        if (smsSent) {
+                          setSmsSent(false);
+                          setSmsCode('');
+                          setConfirmationResult(null);
+                        }
                       }}
-                      placeholder="••••••••"
+                      onBlur={() => {
+                        const normalized = toE164Phone(forgotPhone);
+                        if (normalized) setForgotPhone(normalized);
+                      }}
+                      placeholder="+212659860922"
                       dir="ltr"
-                      className="w-full border-none outline-none bg-transparent text-sm font-medium text-[#0F2A4A]"
+                      className="w-full bg-white border-2 border-[#D6E2F0] focus:border-[#FF7A00] rounded-xl px-4 py-3 text-sm font-medium text-[#0F2A4A] outline-none focus:ring-4 focus:ring-[#FF7A00]/15 transition-all"
                     />
-                    <button
-                      type="button"
-                      onClick={() => setShowForgotNew((v) => !v)}
-                      aria-label={showForgotNew ? 'Masquer' : 'Afficher'}
-                      className="text-[#64748B] hover:text-[#1A3A7A] p-1 shrink-0 cursor-pointer"
-                    >
-                      {showForgotNew ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
-                    </button>
                   </div>
-                </div>
 
-                <div>
-                  <label
-                    htmlFor="mx-forgot-confirm-password"
-                    className="block text-xs font-semibold text-[#1A3A7A] uppercase mb-2"
+                  <button
+                    type="submit"
+                    disabled={forgotBusy}
+                    className="w-full bg-[#1A3A7A] hover:bg-[#0F2A4A] disabled:opacity-60 text-white text-sm font-bold py-3.5 rounded-xl cursor-pointer transition-colors"
                   >
-                    Confirmer le mot de passe
-                  </label>
-                  <input
-                    id="mx-forgot-confirm-password"
-                    type={showForgotNew ? 'text' : 'password'}
-                    autoComplete="new-password"
-                    value={forgotConfirmPassword}
-                    onChange={(e) => {
-                      setForgotError('');
-                      setForgotConfirmPassword(e.target.value);
-                    }}
-                    placeholder="••••••••"
-                    dir="ltr"
-                    className="w-full bg-white border-2 border-[#D6E2F0] focus:border-[#1A3A7A] rounded-xl px-4 py-3 text-sm font-medium text-[#0F2A4A] outline-none focus:ring-4 focus:ring-[#1A3A7A]/10 transition-all"
-                  />
-                </div>
+                    {forgotBusy && !smsSent
+                      ? 'Envoi SMS...'
+                      : smsSent
+                        ? 'Renvoyer le code SMS'
+                        : 'Envoyer le code SMS'}
+                  </button>
+                </form>
+
+                {forgotSuccess && (
+                  <div className="px-3.5 py-2.5 rounded-xl bg-[#ECFDF5] border border-[#16A34A]/35 text-[#15803D] text-xs font-semibold flex items-center gap-2">
+                    <Check className="w-4 h-4 shrink-0" />
+                    <span>{forgotSuccess}</span>
+                  </div>
+                )}
+
+                {smsSent && (
+                  <form onSubmit={handleVerifySms} className="space-y-4 pt-3 border-t border-[#E2EAF4]">
+                    <div>
+                      <label
+                        htmlFor="mx-sms-code"
+                        className="flex items-center gap-2 text-xs font-semibold text-[#1A3A7A] uppercase mb-2"
+                      >
+                        <KeyRound className="w-4 h-4 text-[#FF7A00]" />
+                        <span>CODE SMS REÇU</span>
+                      </label>
+                      <input
+                        id="mx-sms-code"
+                        type="text"
+                        inputMode="numeric"
+                        autoComplete="one-time-code"
+                        maxLength={6}
+                        value={smsCode}
+                        onChange={(e) => {
+                          setForgotError('');
+                          setSmsCode(e.target.value.replace(/\D/g, '').slice(0, 6));
+                        }}
+                        placeholder="123456"
+                        dir="ltr"
+                        className="w-full bg-white border-2 border-[#1A3A7A] focus:border-[#FF7A00] rounded-xl px-4 py-3 text-center text-lg font-bold tracking-[0.25em] text-[#0F2A4A] outline-none focus:ring-4 focus:ring-[#FF7A00]/15 transition-all"
+                      />
+                    </div>
+
+                    <button
+                      type="submit"
+                      disabled={forgotBusy}
+                      className="w-full bg-[#FF7A00] hover:bg-[#E86E00] disabled:opacity-60 text-white text-sm font-bold py-3.5 rounded-xl cursor-pointer transition-colors"
+                    >
+                      {forgotBusy ? 'Vérification...' : 'Vérifier et entrer'}
+                    </button>
+                  </form>
+                )}
 
                 {forgotError && (
                   <p className="text-xs text-[#C2410C] font-semibold bg-[#FFF4E8] border border-[#FF7A00]/35 rounded-xl py-2.5 px-3">
                     {forgotError}
                   </p>
                 )}
-
-                <button
-                  type="submit"
-                  disabled={forgotBusy}
-                  className="w-full bg-[#1A3A7A] hover:bg-[#0F2A4A] disabled:opacity-60 text-white text-sm font-bold py-3.5 rounded-xl cursor-pointer transition-colors"
-                >
-                  {forgotBusy ? 'Enregistrement...' : 'Enregistrer le nouveau mot de passe'}
-                </button>
-              </form>
+              </div>
             )}
           </div>
         </div>

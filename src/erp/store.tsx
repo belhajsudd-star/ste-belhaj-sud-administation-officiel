@@ -1,5 +1,7 @@
 import React, { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
 import * as XLSX from 'xlsx';
+import { sendPasswordResetEmail, signInWithEmailAndPassword } from 'firebase/auth';
+import { auth } from '../firebase';
 import {
   AppState,
   BackupEntry,
@@ -154,20 +156,8 @@ interface AppContextValue {
   setupAdmin: (email: string, password: string, confirmPassword: string) => Promise<{ ok: boolean; error?: string }>;
   loginAsAdmin: (email: string, password: string) => Promise<{ ok: boolean; error?: string }>;
   loginAsEmployee: (email: string, code: string) => Promise<{ ok: boolean; error?: string }>;
-  sendOtpCode: (email: string, phone: string) => Promise<{ ok: boolean; error?: string }>;
-  verifyOtpCode: (email: string, phone: string, code: string) => Promise<{ ok: boolean; error?: string }>;
-  sendAdminForgotCode: (target: string) => Promise<{ ok: boolean; email?: string; phone?: string; error?: string }>;
-  verifyAdminForgotCode: (
-    target: string,
-    email: string,
-    phone: string,
-    code: string
-  ) => Promise<{ ok: boolean; resetToken?: string; error?: string }>;
-  resetAdminForgotPassword: (
-    resetToken: string,
-    newPassword: string,
-    confirmPassword: string
-  ) => Promise<{ ok: boolean; error?: string }>;
+  loginWithFirebaseIdToken: (idToken: string) => Promise<{ ok: boolean; error?: string }>;
+  sendFirebasePasswordReset: (email: string) => Promise<{ ok: boolean; error?: string }>;
   ownerAccess: OwnerAccess | null;
   updateOwnerAccess: (payload: {
     name: string;
@@ -1007,15 +997,62 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
   };
 
+  const loginWithFirebaseIdToken = async (
+    idToken: string
+  ): Promise<{ ok: boolean; error?: string }> => {
+    try {
+      const { res, data } = await fetchJsonWithRetry('/api/auth/firebase/login', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ idToken }),
+      });
+      if (!res.ok) {
+        return { ok: false, error: data.error || 'Authentification Firebase refusée.' };
+      }
+      finishAuthenticatedSession(data as any);
+      return { ok: true };
+    } catch {
+      return { ok: false, error: 'Connexion au service local interrompue. Réessayez.' };
+    }
+  };
+
   const loginAsAdmin = async (
     email: string,
     password: string
   ): Promise<{ ok: boolean; error?: string }> => {
+    const cleanEmail = email.trim().toLowerCase();
+    // 1. Try Firebase Auth first (supports passwords updated via sendPasswordResetEmail)
+    try {
+      const cred = await signInWithEmailAndPassword(auth, cleanEmail, password);
+      const idToken = await cred.user.getIdToken();
+      return await loginWithFirebaseIdToken(idToken);
+    } catch (err: any) {
+      const code = typeof err?.code === 'string' ? err.code : '';
+      // If Firebase Auth Email/Password isn't enabled yet or account isn't created in Firebase yet,
+      // allow fallback to existing server password verification so Admin is never locked out.
+      if (
+        code !== 'auth/operation-not-allowed' &&
+        code !== 'auth/user-not-found' &&
+        code !== 'auth/invalid-credential' &&
+        code !== 'auth/configuration-not-found'
+      ) {
+        if (code === 'auth/too-many-requests') {
+          return { ok: false, error: 'Trop de tentatives. Patientez quelques minutes.' };
+        }
+        if (code === 'auth/invalid-email') {
+          return { ok: false, error: 'Email incorrect' };
+        }
+        if (code === 'auth/wrong-password') {
+          return { ok: false, error: 'Code incorrect' };
+        }
+      }
+    }
+
     try {
       const { res, data } = await fetchJsonWithRetry('/api/auth/admin/login', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ email, password }),
+        body: JSON.stringify({ email: cleanEmail, password }),
       });
       if (!res.ok) {
         if (data.setupRequired) setAdminSetupRequired(true);
@@ -1048,106 +1085,32 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
   };
 
-  const sendOtpCode = async (
-    email: string,
-    phone: string
+  const sendFirebasePasswordReset = async (
+    email: string
   ): Promise<{ ok: boolean; error?: string }> => {
+    const cleanEmail = email.trim().toLowerCase();
     try {
-      const { res, data } = await fetchJsonWithRetry('/api/auth/otp/send', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ email, phone }),
-      });
-      if (!res.ok || data.success === false) {
-        return { ok: false, error: data.error || 'Impossible d’envoyer le code.' };
-      }
+      await sendPasswordResetEmail(auth, cleanEmail);
       return { ok: true };
-    } catch {
-      return { ok: false, error: 'Impossible de joindre le service d’envoi.' };
-    }
-  };
-
-  const verifyOtpCode = async (
-    email: string,
-    phone: string,
-    code: string
-  ): Promise<{ ok: boolean; error?: string }> => {
-    try {
-      const { res, data } = await fetchJsonWithRetry('/api/auth/otp/verify', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ email, phone, code }),
-      });
-      if (!res.ok || data.success !== true) {
-        return { ok: false, error: data.error || 'Code incorrect' };
+    } catch (err: any) {
+      const code = typeof err?.code === 'string' ? err.code : '';
+      if (code === 'auth/invalid-email') {
+        return { ok: false, error: 'Veuillez entrer un Email valide.' };
       }
-      finishAuthenticatedSession(data as any);
-      return { ok: true };
-    } catch {
-      return { ok: false, error: 'Code incorrect' };
-    }
-  };
-
-  const sendAdminForgotCode = async (
-    target: string
-  ): Promise<{ ok: boolean; email?: string; phone?: string; error?: string }> => {
-    try {
-      const { res, data } = await fetchJsonWithRetry('/api/auth/admin/forgot/send', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ target }),
-      });
-      if (!res.ok || data.success === false) {
-        return { ok: false, error: data.error || 'Impossible d’envoyer le code.' };
+      if (code === 'auth/too-many-requests') {
+        return { ok: false, error: 'Trop de demandes. Patientez quelques minutes.' };
+      }
+      if (code === 'auth/operation-not-allowed' || code === 'auth/configuration-not-found') {
+        return {
+          ok: false,
+          error:
+            'Activez le fournisseur « Email/Password » dans la console Firebase (Authentication → Sign-in method) puis réessayez.',
+        };
       }
       return {
-        ok: true,
-        email: typeof data.email === 'string' ? data.email : '',
-        phone: typeof data.phone === 'string' ? data.phone : '',
+        ok: false,
+        error: 'Impossible d’envoyer le lien de réinitialisation pour le moment.',
       };
-    } catch {
-      return { ok: false, error: 'Impossible de joindre le service d’envoi.' };
-    }
-  };
-
-  const verifyAdminForgotCode = async (
-    target: string,
-    email: string,
-    phone: string,
-    code: string
-  ): Promise<{ ok: boolean; resetToken?: string; error?: string }> => {
-    try {
-      const { res, data } = await fetchJsonWithRetry('/api/auth/admin/forgot/verify', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ target, email, phone, code }),
-      });
-      if (!res.ok || data.success !== true || typeof data.resetToken !== 'string') {
-        return { ok: false, error: data.error || 'Code incorrect' };
-      }
-      return { ok: true, resetToken: data.resetToken };
-    } catch {
-      return { ok: false, error: 'Code incorrect' };
-    }
-  };
-
-  const resetAdminForgotPassword = async (
-    resetToken: string,
-    newPassword: string,
-    confirmPassword: string
-  ): Promise<{ ok: boolean; error?: string }> => {
-    try {
-      const { res, data } = await fetchJsonWithRetry('/api/auth/admin/forgot/reset', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ resetToken, newPassword, confirmPassword }),
-      });
-      if (!res.ok || data.success !== true) {
-        return { ok: false, error: data.error || 'Erreur lors du changement du mot de passe.' };
-      }
-      return { ok: true };
-    } catch {
-      return { ok: false, error: 'Connexion au service local interrompue. Réessayez.' };
     }
   };
 
@@ -1712,11 +1675,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         setupAdmin,
         loginAsAdmin,
         loginAsEmployee,
-        sendOtpCode,
-        verifyOtpCode,
-        sendAdminForgotCode,
-        verifyAdminForgotCode,
-        resetAdminForgotPassword,
+        loginWithFirebaseIdToken,
+        sendFirebasePasswordReset,
         ownerAccess,
         updateOwnerAccess,
         employeeCodes,
