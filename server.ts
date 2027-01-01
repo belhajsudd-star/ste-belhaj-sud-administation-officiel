@@ -749,7 +749,18 @@ const postOtpWebhook = async (
         parsed = jsonVal as Record<string, unknown>;
       }
     } catch {
-      parsed = null;
+      const normalizedText = text.trim().toLowerCase();
+      const hasFailureMarker =
+        normalizedText.includes('unsuccess') ||
+        normalizedText.includes('success:false') ||
+        normalizedText.includes('"success":false') ||
+        normalizedText.includes('"success": false') ||
+        normalizedText.includes('false') ||
+        normalizedText.includes('error') ||
+        normalizedText.includes('incorrect');
+      if (!hasFailureMarker && normalizedText.includes('success')) {
+        parsed = { success: true };
+      }
     }
     if (!response.ok) {
       return {
