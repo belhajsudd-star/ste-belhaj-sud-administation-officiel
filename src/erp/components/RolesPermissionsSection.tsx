@@ -321,6 +321,15 @@ export const RolesPermissionsSection: React.FC = () => {
 
     if (editingRole) {
       if (editingRole.isOwner) {
+        if (wantsNewPin) {
+          const currentOwnerPin = (ownerAccess?.pin || editingRole.pin || '1111').trim().toUpperCase();
+          const enteredCurrentPin = rolePinDraft.trim().toUpperCase();
+          if (enteredCurrentPin !== currentOwnerPin) {
+            setRoleSaving(false);
+            setRoleError('Code PIN actuel incorrect.');
+            return;
+          }
+        }
         const ownerNewPassword =
           wantsNewPin && roleNewPinDraft.trim().length >= 4 ? roleNewPinDraft.trim() : undefined;
         const res = await updateOwnerAccess({

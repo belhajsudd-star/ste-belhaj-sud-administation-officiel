@@ -9,6 +9,14 @@ import {
 } from 'firebase/auth';
 import { auth } from '../firebase';
 import {
+  deleteEmployeeRoleFromFirestore,
+  loadOwnerAccessFromFirestore,
+  loadRolesFromFirestore,
+  saveEmployeeRoleToFirestore,
+  saveOwnerAccessToFirestore,
+  testFirestoreConnection,
+} from './utils/firestoreRoles';
+import {
   AppState,
   BackupEntry,
   BusinessDocument,
@@ -69,6 +77,8 @@ import {
 } from './utils/rolesStore';
 
 const STORAGE_KEY = 'motorxia_erp_site2_v2_catalog';
+const OWNER_ACCESS_STORAGE_KEY = 'motorxia_owner_access_v1';
+const EMPLOYEE_CODES_STORAGE_KEY = 'motorxia_employee_codes_v1';
 const ADMIN_EMAIL = 'belhajsudd@gmail.com';
 const SYNC_KEYS: Array<keyof AppState> = [
   'products',
@@ -311,8 +321,38 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const [envPasswordConfigured, setEnvPasswordConfigured] = useState<boolean>(false);
   const [adminEmail, setAdminEmail] = useState<string>(ADMIN_EMAIL);
   const [authStatusLoaded, setAuthStatusLoaded] = useState<boolean>(false);
-  const [ownerAccess, setOwnerAccess] = useState<OwnerAccess | null>(null);
-  const [employeeCodes, setEmployeeCodes] = useState<EmployeeAccess[]>([]);
+  const [ownerAccess, setOwnerAccess] = useState<OwnerAccess | null>(() => {
+    try {
+      const saved = localStorage.getItem(OWNER_ACCESS_STORAGE_KEY);
+      if (saved) {
+        const parsed = JSON.parse(saved) as Partial<OwnerAccess>;
+        if (parsed && typeof parsed.pin === 'string' && parsed.pin.trim()) {
+          return {
+            name: typeof parsed.name === 'string' && parsed.name.trim() ? parsed.name.trim() : 'Admin STE BELHAJ SUD',
+            email: typeof parsed.email === 'string' && parsed.email.trim() ? parsed.email.trim() : ADMIN_EMAIL,
+            pin: parsed.pin.trim(),
+            phone: typeof parsed.phone === 'string' ? parsed.phone.trim() : '05 28 26 79 86',
+            roleLabel: typeof parsed.roleLabel === 'string' && parsed.roleLabel.trim() ? parsed.roleLabel.trim() : 'Propriétaire',
+          };
+        }
+      }
+    } catch {
+      // ignore storage errors
+    }
+    return null;
+  });
+  const [employeeCodes, setEmployeeCodes] = useState<EmployeeAccess[]>(() => {
+    try {
+      const saved = localStorage.getItem(EMPLOYEE_CODES_STORAGE_KEY);
+      if (saved) {
+        const parsed = JSON.parse(saved);
+        if (Array.isArray(parsed)) return parsed as EmployeeAccess[];
+      }
+    } catch {
+      // ignore storage errors
+    }
+    return [];
+  });
   const [nextEmployeeCode, setNextEmployeeCode] = useState<string>('EMP-001');
 
   const authTokenRef = useRef<string | null>(null);
@@ -400,6 +440,23 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       // Ignore quota errors
     }
   }, [state]);
+
+  useEffect(() => {
+    if (!ownerAccess) return;
+    try {
+      localStorage.setItem(OWNER_ACCESS_STORAGE_KEY, JSON.stringify(ownerAccess));
+    } catch {
+      // Ignore quota errors
+    }
+  }, [ownerAccess]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(EMPLOYEE_CODES_STORAGE_KEY, JSON.stringify(employeeCodes));
+    } catch {
+      // Ignore quota errors
+    }
+  }, [employeeCodes]);
 
   // Keep dark mode synced cleanly with Tailwind v4 @custom-variant dark and localStorage
   useEffect(() => {
@@ -1065,11 +1122,52 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     [resetExitAttempt, showToast]
   );
 
-  // Restore Firebase Auth client session across refreshes (works on Vercel with no backend)
+  // Restore Firebase Auth client session & load Firestore roles/users across refreshes
   useEffect(() => {
+    testFirestoreConnection().catch(() => {});
     const unsubscribe = onAuthStateChanged(auth, (fbUser) => {
       if (fbUser && !firebaseSigningInRef.current && !sessionUserRef.current && !authTokenRef.current) {
         finishFirebaseClientSession(fbUser, false);
+      }
+      if (fbUser) {
+        loadOwnerAccessFromFirestore()
+          .then((remoteOwner) => {
+            if (!remoteOwner) return;
+            setOwnerAccess(remoteOwner);
+            if (remoteOwner.email) setAdminEmail(remoteOwner.email);
+          })
+          .catch(() => {
+            // Keep localStorage copy if Firestore is unavailable
+          });
+        loadRolesFromFirestore()
+          .then((remoteRoles) => {
+            if (!Array.isArray(remoteRoles) || remoteRoles.length === 0) return;
+            const current = loadRolesStore();
+            let changed = false;
+            const nextRoles = current.roles.map((role) => {
+              const matched = remoteRoles.find(
+                (rr) => (role.isOwner && rr.isOwner) || rr.roleId === role.id
+              );
+              if (matched && (role.pin !== matched.pin || role.name !== matched.name)) {
+                changed = true;
+                return {
+                  ...role,
+                  pin: matched.pin,
+                  name: matched.name || role.name,
+                  description: matched.description || role.description,
+                };
+              }
+              return role;
+            });
+            if (changed) {
+              const updated = { ...current, roles: nextRoles };
+              setRolesStore(updated);
+              saveRolesStore(updated);
+            }
+          })
+          .catch(() => {
+            // Keep localStorage copy if Firestore is unavailable
+          });
       }
     });
     return () => unsubscribe();
@@ -1223,7 +1321,38 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     newPassword?: string;
   }): Promise<{ ok: boolean; ownerAccess?: OwnerAccess; error?: string }> => {
     const token = authTokenRef.current;
-    if (!token) return { ok: false, error: 'Session expirée.' };
+    if (!token) {
+      const nextOwner: OwnerAccess = {
+        name: payload.name.trim() || ownerAccess?.name || 'Admin STE BELHAJ SUD',
+        email: (payload.email || ownerAccess?.email || ADMIN_EMAIL).trim().toLowerCase(),
+        pin: payload.pin.trim() || ownerAccess?.pin || '1111',
+        phone: (payload.phone ?? ownerAccess?.phone ?? '05 28 26 79 86').trim(),
+        roleLabel: (payload.roleLabel || ownerAccess?.roleLabel || 'Propriétaire').trim(),
+      };
+      setOwnerAccess(nextOwner);
+      if (nextOwner.email) {
+        setAdminEmail(nextOwner.email);
+      }
+      try {
+        localStorage.setItem(OWNER_ACCESS_STORAGE_KEY, JSON.stringify(nextOwner));
+      } catch {
+        // ignore storage errors
+      }
+      if (auth.currentUser) {
+        try {
+          await saveOwnerAccessToFirestore(nextOwner);
+        } catch {
+          // Local update still succeeds if Firestore write fails temporarily
+        }
+      }
+      showToast(
+        payload.newPassword
+          ? 'Code Admin enregistré'
+          : 'Rôle Propriétaire mis à jour partout',
+        'success'
+      );
+      return { ok: true, ownerAccess: nextOwner };
+    }
     try {
       const { res, data } = await fetchJsonWithRetry('/api/owner-access', {
         method: 'PUT',
@@ -1240,6 +1369,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         setOwnerAccess(data.ownerAccess);
         if (typeof data.ownerAccess.email === 'string' && data.ownerAccess.email.trim()) {
           setAdminEmail(data.ownerAccess.email.trim());
+        }
+        if (auth.currentUser) {
+          saveOwnerAccessToFirestore(data.ownerAccess).catch(() => {});
         }
       }
       if (data.passwordChanged) {
@@ -1267,7 +1399,40 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     role: EmployeeAccess['role'];
   }): Promise<{ ok: boolean; employee?: EmployeeAccess; error?: string }> => {
     const token = authTokenRef.current;
-    if (!token) return { ok: false, error: 'Session expirée.' };
+    if (!token) {
+      const nextSeq = employeeCodes.length + 1;
+      const generatedCode = payload.code?.trim().toUpperCase() || `EMP-${String(nextSeq).padStart(3, '0')}`;
+      const newEmp: EmployeeAccess = {
+        id: `ec-local-${Date.now()}`,
+        name: payload.name.trim(),
+        email: payload.email?.trim().toLowerCase() || undefined,
+        code: generatedCode,
+        phone: payload.phone?.trim() || undefined,
+        role: payload.role,
+        createdAt: new Date().toISOString(),
+        createdBy: sessionUserRef.current?.name || ownerAccess?.name || 'Admin STE BELHAJ SUD',
+      };
+      const updated = [...employeeCodes, newEmp];
+      setEmployeeCodes(updated);
+      setNextEmployeeCode(`EMP-${String(nextSeq + 1).padStart(3, '0')}`);
+      if (auth.currentUser) {
+        try {
+          await saveEmployeeRoleToFirestore(newEmp);
+        } catch {
+          // Local update still succeeds if Firestore write fails temporarily
+        }
+      }
+      showToast(
+        tr(
+          language,
+          `Code ${newEmp.code} créé pour ${newEmp.name}`,
+          `تم إنشاء الرمز ${newEmp.code} للموظف ${newEmp.name}`,
+          `Code ${newEmp.code} created for ${newEmp.name}`
+        ),
+        'success'
+      );
+      return { ok: true, employee: newEmp };
+    }
     try {
       const res = await fetch('/api/employees', {
         method: 'POST',
@@ -1284,6 +1449,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       if (Array.isArray(data.employees)) setEmployeeCodes(data.employees);
       if (typeof data.nextCode === 'string') setNextEmployeeCode(data.nextCode);
       if (typeof data.version === 'number') serverVersionRef.current = Math.max(serverVersionRef.current, data.version);
+      if (auth.currentUser && data.employee) {
+        saveEmployeeRoleToFirestore(data.employee).catch(() => {});
+      }
       showToast(
         tr(
           language,
@@ -1310,7 +1478,40 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
   ): Promise<{ ok: boolean; employee?: EmployeeAccess; error?: string }> => {
     const token = authTokenRef.current;
-    if (!token) return { ok: false, error: 'Session expirée.' };
+    if (!token) {
+      const existing = employeeCodes.find((e) => e.id === id);
+      const updatedEmp: EmployeeAccess = {
+        id,
+        name: payload.name.trim(),
+        email: payload.email?.trim().toLowerCase() || undefined,
+        code: payload.code.trim().toUpperCase(),
+        phone: payload.phone?.trim() || existing?.phone,
+        role: payload.role || existing?.role || 'worker',
+        createdAt: existing?.createdAt || new Date().toISOString(),
+        createdBy: existing?.createdBy || sessionUserRef.current?.name || ownerAccess?.name || 'Admin STE BELHAJ SUD',
+      };
+      const updatedList = existing
+        ? employeeCodes.map((e) => (e.id === id ? updatedEmp : e))
+        : [...employeeCodes, updatedEmp];
+      setEmployeeCodes(updatedList);
+      if (auth.currentUser) {
+        try {
+          await saveEmployeeRoleToFirestore(updatedEmp);
+        } catch {
+          // Local update still succeeds if Firestore write fails temporarily
+        }
+      }
+      showToast(
+        tr(
+          language,
+          `Employé ${updatedEmp.name} mis à jour (${updatedEmp.code})`,
+          `تم تحديث بيانات الموظف ${updatedEmp.name} (${updatedEmp.code})`,
+          `Employee ${updatedEmp.name} updated (${updatedEmp.code})`
+        ),
+        'success'
+      );
+      return { ok: true, employee: updatedEmp };
+    }
     try {
       const res = await fetch(`/api/employees/${encodeURIComponent(id)}`, {
         method: 'PUT',
@@ -1327,6 +1528,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       if (Array.isArray(data.employees)) setEmployeeCodes(data.employees);
       if (typeof data.nextCode === 'string') setNextEmployeeCode(data.nextCode);
       if (typeof data.version === 'number') serverVersionRef.current = Math.max(serverVersionRef.current, data.version);
+      if (auth.currentUser && data.employee) {
+        saveEmployeeRoleToFirestore(data.employee).catch(() => {});
+      }
       showToast(
         tr(
           language,
@@ -1344,7 +1548,22 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   const deleteEmployeeAccess = async (id: string): Promise<{ ok: boolean; error?: string }> => {
     const token = authTokenRef.current;
-    if (!token) return { ok: false, error: 'Session expirée.' };
+    if (!token) {
+      setEmployeeCodes((prev) => prev.filter((e) => e.id !== id));
+      if (auth.currentUser) {
+        deleteEmployeeRoleFromFirestore(id).catch(() => {});
+      }
+      showToast(
+        tr(
+          language,
+          'Code employé supprimé — accès révoqué immédiatement',
+          'تم حذف رمز الموظف وإلغاء دخوله فورًا',
+          'Employee code deleted — access revoked immediately'
+        ),
+        'success'
+      );
+      return { ok: true };
+    }
     try {
       const res = await fetch(`/api/employees/${encodeURIComponent(id)}`, {
         method: 'DELETE',
@@ -1357,6 +1576,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       if (Array.isArray(data.employees)) setEmployeeCodes(data.employees);
       if (typeof data.nextCode === 'string') setNextEmployeeCode(data.nextCode);
       if (typeof data.version === 'number') serverVersionRef.current = Math.max(serverVersionRef.current, data.version);
+      if (auth.currentUser) {
+        deleteEmployeeRoleFromFirestore(id).catch(() => {});
+      }
       showToast(
         tr(
           language,

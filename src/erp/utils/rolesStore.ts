@@ -274,7 +274,10 @@ export function loadRolesStore(): StoredRolesState {
       return {
         ...defMatch,
         ...r,
-        pin: typeof r.pin === 'string' && /^\d{4}$/.test(r.pin) ? r.pin : defMatch?.pin || '0000',
+        pin:
+          typeof r.pin === 'string' && r.pin.trim().length >= 2 && r.pin.trim().length <= 32
+            ? r.pin.trim()
+            : defMatch?.pin || '0000',
         isOwner: r.id === 'owner' || Boolean(r.isOwner),
       };
     });

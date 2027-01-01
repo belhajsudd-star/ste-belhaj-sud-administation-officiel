@@ -1,0 +1,109 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isOwnerUid(uid) {
+      return isSignedIn() && request.auth.uid == uid;
+    }
+
+    function isOptionalBoundedString(data, field, maxLen) {
+      return !(field in data) || (data[field] is string && data[field].size() <= maxLen);
+    }
+
+    function isValidRoleConfig(data, docId) {
+      return data.keys().hasAll(['ownerUid', 'roleId', 'name', 'pin', 'isOwner', 'updatedAt'])
+        && data.keys().hasOnly(['ownerUid', 'roleId', 'name', 'employeeName', 'pin', 'description', 'isOwner', 'updatedAt'])
+        && data.ownerUid is string
+        && isValidId(data.ownerUid)
+        && data.ownerUid == request.auth.uid
+        && data.roleId is string
+        && data.roleId.size() >= 1
+        && data.roleId.size() <= 64
+        && data.roleId.matches('^[a-zA-Z0-9_\\-]+$')
+        && docId.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.name is string
+        && data.name.size() >= 1
+        && data.name.size() <= 80
+        && isOptionalBoundedString(data, 'employeeName', 100)
+        && data.pin is string
+        && data.pin.size() >= 2
+        && data.pin.size() <= 32
+        && isOptionalBoundedString(data, 'description', 300)
+        && data.isOwner is bool
+        && data.updatedAt is string
+        && data.updatedAt.size() >= 1
+        && data.updatedAt.size() <= 64;
+    }
+
+    function isValidUserAccess(data, userId) {
+      return data.keys().hasAll(['ownerUid', 'userId', 'name', 'role', 'pin', 'updatedAt'])
+        && data.keys().hasOnly(['ownerUid', 'userId', 'name', 'email', 'phone', 'role', 'roleLabel', 'pin', 'updatedAt'])
+        && data.ownerUid is string
+        && isValidId(data.ownerUid)
+        && data.ownerUid == request.auth.uid
+        && data.userId is string
+        && data.userId == userId
+        && data.userId == request.auth.uid
+        && data.name is string
+        && data.name.size() >= 1
+        && data.name.size() <= 100
+        && isOptionalBoundedString(data, 'email', 160)
+        && isOptionalBoundedString(data, 'phone', 40)
+        && data.role is string
+        && data.role.size() >= 1
+        && data.role.size() <= 40
+        && isOptionalBoundedString(data, 'roleLabel', 80)
+        && data.pin is string
+        && data.pin.size() >= 2
+        && data.pin.size() <= 32
+        && data.updatedAt is string
+        && data.updatedAt.size() >= 1
+        && data.updatedAt.size() <= 64;
+    }
+
+    match /roles/{roleId} {
+      allow get: if isValidId(roleId) && isOwnerUid(resource.data.ownerUid);
+      allow list: if isSignedIn() && resource.data.ownerUid == request.auth.uid;
+      allow create: if isSignedIn()
+        && isValidId(roleId)
+        && isValidRoleConfig(request.resource.data, roleId);
+      allow update: if isValidId(roleId)
+        && isOwnerUid(resource.data.ownerUid)
+        && request.resource.data.ownerUid == resource.data.ownerUid
+        && request.resource.data.roleId == resource.data.roleId
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['name', 'employeeName', 'pin', 'description', 'isOwner', 'updatedAt'])
+        && isValidRoleConfig(request.resource.data, roleId);
+      allow delete: if isValidId(roleId) && isOwnerUid(resource.data.ownerUid);
+    }
+
+    match /users/{userId} {
+      allow get: if isValidId(userId) && isOwnerUid(userId);
+      allow list: if isSignedIn() && resource.data.ownerUid == request.auth.uid;
+      allow create: if isSignedIn()
+        && isValidId(userId)
+        && isOwnerUid(userId)
+        && isValidUserAccess(request.resource.data, userId);
+      allow update: if isValidId(userId)
+        && isOwnerUid(userId)
+        && isOwnerUid(resource.data.ownerUid)
+        && request.resource.data.ownerUid == resource.data.ownerUid
+        && request.resource.data.userId == resource.data.userId
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['name', 'email', 'phone', 'role', 'roleLabel', 'pin', 'updatedAt'])
+        && isValidUserAccess(request.resource.data, userId);
+      allow delete: if isValidId(userId) && isOwnerUid(userId);
+    }
+
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

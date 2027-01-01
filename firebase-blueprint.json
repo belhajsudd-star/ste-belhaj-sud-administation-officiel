@@ -1,0 +1,129 @@
+{
+  "entities": {
+    "RoleConfig": {
+      "title": "RoleConfig",
+      "description": "Role definition and access PIN scoped to an authenticated Firebase user.",
+      "type": "object",
+      "properties": {
+        "ownerUid": {
+          "type": "string",
+          "description": "Firebase UID of the owning account.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "roleId": {
+          "type": "string",
+          "description": "Role identifier.",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "name": {
+          "type": "string",
+          "description": "Display label for the role.",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "employeeName": {
+          "type": "string",
+          "description": "Name of the person assigned to the role.",
+          "maxLength": 100
+        },
+        "pin": {
+          "type": "string",
+          "description": "Access PIN or employee code for the role.",
+          "minLength": 2,
+          "maxLength": 32
+        },
+        "description": {
+          "type": "string",
+          "description": "Short description of the role.",
+          "maxLength": 300
+        },
+        "isOwner": {
+          "type": "boolean",
+          "description": "Whether this role is the owner/admin role."
+        },
+        "updatedAt": {
+          "type": "string",
+          "description": "ISO timestamp of the last update.",
+          "minLength": 1,
+          "maxLength": 64
+        }
+      },
+      "required": ["ownerUid", "roleId", "name", "pin", "isOwner", "updatedAt"]
+    },
+    "UserAccess": {
+      "title": "UserAccess",
+      "description": "Private owner/admin access record and contact details for an authenticated Firebase user.",
+      "type": "object",
+      "properties": {
+        "ownerUid": {
+          "type": "string",
+          "description": "Firebase UID of the owning account.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "userId": {
+          "type": "string",
+          "description": "Document user ID matching ownerUid.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "name": {
+          "type": "string",
+          "description": "Display name of the owner/admin.",
+          "minLength": 1,
+          "maxLength": 100
+        },
+        "email": {
+          "type": "string",
+          "description": "Private email address.",
+          "maxLength": 160
+        },
+        "phone": {
+          "type": "string",
+          "description": "Private phone number.",
+          "maxLength": 40
+        },
+        "role": {
+          "type": "string",
+          "description": "Mapped role key.",
+          "minLength": 1,
+          "maxLength": 40
+        },
+        "roleLabel": {
+          "type": "string",
+          "description": "Editable display label for the role.",
+          "maxLength": 80
+        },
+        "pin": {
+          "type": "string",
+          "description": "Current owner access PIN or code.",
+          "minLength": 2,
+          "maxLength": 32
+        },
+        "updatedAt": {
+          "type": "string",
+          "description": "ISO timestamp of the last update.",
+          "minLength": 1,
+          "maxLength": 64
+        }
+      },
+      "required": ["ownerUid", "userId", "name", "role", "pin", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/roles/{roleId}": {
+      "schema": { "$ref": "#/entities/RoleConfig" },
+      "description": "Role definitions and PIN codes owned by the signed-in Firebase user."
+    },
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserAccess" },
+      "description": "Private owner/admin access records and contact details keyed by Firebase Auth UID."
+    }
+  }
+}
