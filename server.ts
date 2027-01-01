@@ -742,14 +742,28 @@ const postOtpWebhook = async (
       signal: AbortSignal.timeout(15000),
     });
     const text = await response.text();
-    let parsed: Record<string, unknown> | null = null;
-    try {
-      const jsonVal = JSON.parse(text) as unknown;
-      if (jsonVal && typeof jsonVal === 'object' && !Array.isArray(jsonVal)) {
-        parsed = jsonVal as Record<string, unknown>;
+    const tryParseObject = (candidate: string): Record<string, unknown> | null => {
+      try {
+        const jsonVal = JSON.parse(candidate) as unknown;
+        if (jsonVal && typeof jsonVal === 'object' && !Array.isArray(jsonVal)) {
+          return jsonVal as Record<string, unknown>;
+        }
+        return null;
+      } catch {
+        return null;
       }
-    } catch {
-      const normalizedText = text.trim().toLowerCase();
+    };
+
+    const trimmedText = text.trim();
+    let parsed = tryParseObject(trimmedText);
+    if (!parsed) {
+      const jsonpMatch = trimmedText.match(/^[a-zA-Z0-9_$]*\s*\(\s*(\{[\s\S]*\})\s*\)\s*;?$/);
+      if (jsonpMatch && jsonpMatch[1]) {
+        parsed = tryParseObject(jsonpMatch[1]);
+      }
+    }
+    if (!parsed) {
+      const normalizedText = trimmedText.toLowerCase();
       const hasFailureMarker =
         normalizedText.includes('unsuccess') ||
         normalizedText.includes('success:false') ||
