@@ -654,6 +654,577 @@ app.post('/api/auth/admin/login', (req, res) => {
   });
 });
 
+// ---------------- EMAIL + WHATSAPP OTP AUTH ----------------
+
+const DEFAULT_OTP_WEBHOOK_URL =
+  'https://script.google.com/macros/s/AKfycbwNK-cl5ynhZUkVVooE5xNqMbTcWd2pk8Aj6bzA-aMZwlV45w7nJuQvAa2jmH1L0apT/exec';
+
+const ALLOWED_OTP_HOSTS = new Set(['script.google.com', 'script.googleusercontent.com']);
+
+const getOtpWebhookUrl = (): string | null => {
+  const raw = (process.env.OTP_WEBHOOK_URL || DEFAULT_OTP_WEBHOOK_URL).trim();
+  try {
+    const parsed = new URL(raw);
+    if (parsed.protocol !== 'https:' || !ALLOWED_OTP_HOSTS.has(parsed.hostname)) {
+      return null;
+    }
+    return parsed.toString();
+  } catch {
+    return null;
+  }
+};
+
+const otpRateMap = new Map<string, number[]>();
+const checkOtpRateLimit = (key: string, maxRequests: number, windowMs: number): boolean => {
+  const now = Date.now();
+  const prev = (otpRateMap.get(key) || []).filter((ts) => now - ts < windowMs);
+  if (prev.length >= maxRequests) {
+    otpRateMap.set(key, prev);
+    return false;
+  }
+  prev.push(now);
+  otpRateMap.set(key, prev);
+  return true;
+};
+
+const normalizePhoneDigits = (raw: unknown): string => {
+  if (typeof raw !== 'string') return '';
+  let digits = raw.replace(/[^\d]/g, '');
+  if (digits.startsWith('00212')) {
+    digits = digits.slice(2);
+  } else if (digits.length === 10 && digits.startsWith('0')) {
+    digits = `212${digits.slice(1)}`;
+  }
+  return digits;
+};
+
+const resolveAccountByEmail = (
+  cleanEmail: string
+):
+  | { kind: 'owner'; email: string; name: string }
+  | { kind: 'employee'; employee: EmployeeAccessRecord }
+  | null => {
+  const ownerEmail = (serverStore.ownerAccess?.email || ADMIN_EMAIL).trim().toLowerCase();
+  if (cleanEmail === ADMIN_EMAIL || cleanEmail === ownerEmail) {
+    return {
+      kind: 'owner',
+      email: ownerEmail || ADMIN_EMAIL,
+      name: serverStore.ownerAccess?.name || 'Admin STE BELHAJ SUD',
+    };
+  }
+  const matched = serverStore.employees.find(
+    (emp) =>
+      typeof emp.email === 'string' &&
+      emp.email.trim().length > 0 &&
+      emp.email.trim().toLowerCase() === cleanEmail
+  );
+  if (matched) {
+    return { kind: 'employee', employee: matched };
+  }
+  return null;
+};
+
+const postOtpWebhook = async (
+  payload: Record<string, string>
+): Promise<{ ok: boolean; data: Record<string, unknown> | null; error?: string }> => {
+  const webhookUrl = getOtpWebhookUrl();
+  if (!webhookUrl) {
+    return { ok: false, data: null, error: 'Service de vérification non configuré.' };
+  }
+  try {
+    const requestUrl = new URL(webhookUrl);
+    for (const [key, value] of Object.entries(payload)) {
+      requestUrl.searchParams.set(key, value);
+    }
+    const response = await fetch(requestUrl.toString(), {
+      method: 'GET',
+      redirect: 'follow',
+      signal: AbortSignal.timeout(15000),
+    });
+    const text = await response.text();
+    let parsed: Record<string, unknown> | null = null;
+    try {
+      const jsonVal = JSON.parse(text) as unknown;
+      if (jsonVal && typeof jsonVal === 'object' && !Array.isArray(jsonVal)) {
+        parsed = jsonVal as Record<string, unknown>;
+      }
+    } catch {
+      parsed = null;
+    }
+    if (!response.ok) {
+      return {
+        ok: false,
+        data: parsed,
+        error: 'Le service Email / WhatsApp a retourné une erreur.',
+      };
+    }
+    return { ok: true, data: parsed };
+  } catch (err) {
+    console.error('OTP webhook error:', err);
+    return {
+      ok: false,
+      data: null,
+      error: 'Impossible de joindre le service Email / WhatsApp.',
+    };
+  }
+};
+
+app.post('/api/auth/otp/send', async (req, res) => {
+  const { email, phone } = req.body as { email?: unknown; phone?: unknown };
+  const cleanEmail = typeof email === 'string' ? email.trim().toLowerCase() : '';
+  const cleanPhone = normalizePhoneDigits(phone);
+
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
+    res.status(400).json({ ok: false, error: 'Veuillez entrer un Email valide.' });
+    return;
+  }
+  if (cleanPhone.length < 8 || cleanPhone.length > 15) {
+    res.status(400).json({
+      ok: false,
+      error: 'Veuillez entrer un numéro WhatsApp valide (ex: 212600000000).',
+    });
+    return;
+  }
+
+  const account = resolveAccountByEmail(cleanEmail);
+  if (!account) {
+    res.status(403).json({
+      ok: false,
+      error: 'Cet email n’est pas autorisé. Contactez l’Admin STE BELHAJ SUD.',
+    });
+    return;
+  }
+
+  if (!checkOtpRateLimit(`send:${cleanEmail}`, 5, 5 * 60 * 1000)) {
+    res.status(429).json({
+      ok: false,
+      error: 'Trop de demandes. Patientez quelques minutes avant de réessayer.',
+    });
+    return;
+  }
+
+  const result = await postOtpWebhook({
+    action: 'send',
+    email: cleanEmail,
+    phone: cleanPhone,
+  });
+
+  if (!result.ok) {
+    res.status(502).json({ ok: false, error: result.error || 'Échec de l’envoi du code.' });
+    return;
+  }
+
+  if (result.data && result.data.success === false) {
+    res.status(400).json({
+      ok: false,
+      error:
+        typeof result.data.error === 'string' && result.data.error.trim()
+          ? result.data.error.trim()
+          : 'Impossible d’envoyer le code pour le moment.',
+    });
+    return;
+  }
+
+  res.json({ ok: true, success: true });
+});
+
+app.post('/api/auth/otp/verify', async (req, res) => {
+  const { email, phone, code } = req.body as {
+    email?: unknown;
+    phone?: unknown;
+    code?: unknown;
+  };
+  const cleanEmail = typeof email === 'string' ? email.trim().toLowerCase() : '';
+  const cleanPhone = normalizePhoneDigits(phone);
+  const cleanCode = typeof code === 'string' ? code.trim() : '';
+
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
+    res.status(400).json({ ok: false, success: false, error: 'Veuillez entrer un Email valide.' });
+    return;
+  }
+  if (cleanPhone.length < 8 || cleanPhone.length > 15) {
+    res.status(400).json({
+      ok: false,
+      success: false,
+      error: 'Numéro WhatsApp invalide.',
+    });
+    return;
+  }
+  if (!cleanCode || cleanCode.length > 16) {
+    res.status(400).json({ ok: false, success: false, error: 'Code incorrect' });
+    return;
+  }
+
+  const account = resolveAccountByEmail(cleanEmail);
+  if (!account) {
+    res.status(403).json({
+      ok: false,
+      success: false,
+      error: 'Cet email n’est pas autorisé.',
+    });
+    return;
+  }
+
+  if (!checkOtpRateLimit(`verify:${cleanEmail}`, 10, 5 * 60 * 1000)) {
+    res.status(429).json({
+      ok: false,
+      success: false,
+      error: 'Trop de tentatives. Patientez quelques minutes.',
+    });
+    return;
+  }
+
+  const result = await postOtpWebhook({
+    action: 'verify',
+    email: cleanEmail,
+    phone: cleanPhone,
+    code: cleanCode,
+  });
+
+  if (!result.ok) {
+    res.status(502).json({
+      ok: false,
+      success: false,
+      error: result.error || 'Code incorrect',
+    });
+    return;
+  }
+
+  if (!result.data || result.data.success !== true) {
+    res.status(401).json({
+      ok: false,
+      success: false,
+      error: 'Code incorrect',
+    });
+    return;
+  }
+
+  if (account.kind === 'owner') {
+    const session = createSession({
+      userId: 'u-owner',
+      name: account.name,
+      email: account.email,
+      role: 'owner',
+      isAdmin: true,
+    });
+    appendServerSecurityLog(account.name, 'owner', 'Connexion Admin (OTP)', `${account.email} · ${cleanPhone}`);
+    serverStore.version += 1;
+    saveStore(serverStore);
+
+    res.json({
+      ok: true,
+      success: true,
+      token: session.token,
+      user: serializeSessionUser(session),
+      version: serverStore.version,
+      state: serverStore.sharedState,
+      ownerAccess: serverStore.ownerAccess,
+      employees: serverStore.employees,
+      nextCode: formatEmployeeCode(serverStore.nextEmployeeSeq),
+    });
+    return;
+  }
+
+  const matched = account.employee;
+  const session = createSession({
+    userId: `emp-${matched.id}`,
+    name: matched.name,
+    email: matched.email,
+    code: matched.code,
+    role: matched.role,
+    isAdmin: false,
+    employeeId: matched.id,
+  });
+  appendServerSecurityLog(
+    `${matched.name} (${matched.code})`,
+    matched.role,
+    'Connexion Employé (OTP)',
+    `${matched.code} · ${cleanEmail} · ${cleanPhone}`
+  );
+  serverStore.version += 1;
+  saveStore(serverStore);
+
+  res.json({
+    ok: true,
+    success: true,
+    token: session.token,
+    user: serializeSessionUser(session),
+    version: serverStore.version,
+    state: serverStore.sharedState,
+  });
+});
+
+// ---------------- ADMIN FORGOT PASSWORD (EMAIL / WHATSAPP OTP) ----------------
+
+const adminResetTokens = new Map<string, { expiresAt: number; target: string }>();
+const RESET_TOKEN_TTL_MS = 10 * 60 * 1000;
+
+const getAuthorizedAdminPhones = (): Set<string> => {
+  const allowed = new Set<string>();
+  const ownerPhone = normalizePhoneDigits(serverStore.ownerAccess?.phone);
+  if (ownerPhone.length >= 8) allowed.add(ownerPhone);
+  const envPhone = normalizePhoneDigits(process.env.ADMIN_WHATSAPP_PHONE);
+  if (envPhone.length >= 8) allowed.add(envPhone);
+  return allowed;
+};
+
+const parseAdminForgotTarget = (
+  rawTarget: unknown
+):
+  | { kind: 'email'; email: string; phone: '' }
+  | { kind: 'phone'; email: ''; phone: string }
+  | { kind: 'invalid'; error: string } => {
+  const value = typeof rawTarget === 'string' ? rawTarget.trim() : '';
+  if (!value) {
+    return { kind: 'invalid', error: 'Entrez votre Email ou votre Numéro WhatsApp.' };
+  }
+  if (value.includes('@')) {
+    const cleanEmail = value.toLowerCase();
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
+      return { kind: 'invalid', error: 'Veuillez entrer un Email valide.' };
+    }
+    return { kind: 'email', email: cleanEmail, phone: '' };
+  }
+  const cleanPhone = normalizePhoneDigits(value);
+  if (cleanPhone.length < 8 || cleanPhone.length > 15) {
+    return {
+      kind: 'invalid',
+      error: 'Veuillez entrer un Email ou un numéro WhatsApp valide (ex: 212659860922).',
+    };
+  }
+  return { kind: 'phone', email: '', phone: cleanPhone };
+};
+
+app.post('/api/auth/admin/forgot/send', async (req, res) => {
+  const { target } = req.body as { target?: unknown };
+  const parsed = parseAdminForgotTarget(target);
+  if (parsed.kind === 'invalid') {
+    res.status(400).json({ ok: false, error: parsed.error });
+    return;
+  }
+
+  const ownerEmail = (serverStore.ownerAccess?.email || ADMIN_EMAIL).trim().toLowerCase();
+  if (parsed.kind === 'email') {
+    if (parsed.email !== ADMIN_EMAIL && parsed.email !== ownerEmail) {
+      res.status(403).json({ ok: false, error: 'Email Admin incorrect' });
+      return;
+    }
+  } else {
+    const allowedPhones = getAuthorizedAdminPhones();
+    if (!allowedPhones.has(parsed.phone)) {
+      res.status(403).json({
+        ok: false,
+        error: 'Numéro WhatsApp Admin non reconnu. Utilisez votre Email Admin ou mettez à jour votre numéro dans Paramètres.',
+      });
+      return;
+    }
+  }
+
+  const rateKey = `admin-reset-send:${parsed.kind === 'email' ? parsed.email : parsed.phone}`;
+  if (!checkOtpRateLimit(rateKey, 5, 5 * 60 * 1000)) {
+    res.status(429).json({
+      ok: false,
+      error: 'Trop de demandes. Patientez quelques minutes avant de réessayer.',
+    });
+    return;
+  }
+
+  const webhookRes = await postOtpWebhook({
+    action: 'send',
+    email: parsed.email,
+    phone: parsed.phone,
+  });
+
+  if (!webhookRes.ok) {
+    res.status(502).json({
+      ok: false,
+      error: webhookRes.error || 'Impossible d’envoyer le code.',
+    });
+    return;
+  }
+
+  if (webhookRes.data && webhookRes.data.success === false) {
+    res.status(400).json({
+      ok: false,
+      error:
+        typeof webhookRes.data.error === 'string' && webhookRes.data.error.trim()
+          ? webhookRes.data.error.trim()
+          : 'Impossible d’envoyer le code pour le moment.',
+    });
+    return;
+  }
+
+  res.json({
+    ok: true,
+    success: true,
+    email: parsed.email,
+    phone: parsed.phone,
+  });
+});
+
+app.post('/api/auth/admin/forgot/verify', async (req, res) => {
+  const { target, email, phone, code } = req.body as {
+    target?: unknown;
+    email?: unknown;
+    phone?: unknown;
+    code?: unknown;
+  };
+  const rawInput =
+    typeof target === 'string' && target.trim().length > 0
+      ? target
+      : typeof email === 'string' && email.trim().length > 0
+        ? email
+        : phone;
+
+  const parsed = parseAdminForgotTarget(rawInput);
+  if (parsed.kind === 'invalid') {
+    res.status(400).json({ ok: false, success: false, error: parsed.error });
+    return;
+  }
+
+  const ownerEmail = (serverStore.ownerAccess?.email || ADMIN_EMAIL).trim().toLowerCase();
+  if (parsed.kind === 'email') {
+    if (parsed.email !== ADMIN_EMAIL && parsed.email !== ownerEmail) {
+      res.status(403).json({ ok: false, success: false, error: 'Email Admin incorrect' });
+      return;
+    }
+  } else {
+    const allowedPhones = getAuthorizedAdminPhones();
+    if (!allowedPhones.has(parsed.phone)) {
+      res.status(403).json({ ok: false, success: false, error: 'Numéro WhatsApp Admin non reconnu.' });
+      return;
+    }
+  }
+
+  const cleanCode = typeof code === 'string' ? code.trim() : '';
+  if (!cleanCode || cleanCode.length > 16) {
+    res.status(400).json({ ok: false, success: false, error: 'Code incorrect' });
+    return;
+  }
+
+  const rateKey = `admin-reset-verify:${parsed.kind === 'email' ? parsed.email : parsed.phone}`;
+  if (!checkOtpRateLimit(rateKey, 10, 5 * 60 * 1000)) {
+    res.status(429).json({
+      ok: false,
+      success: false,
+      error: 'Trop de tentatives. Patientez quelques minutes.',
+    });
+    return;
+  }
+
+  const webhookRes = await postOtpWebhook({
+    action: 'verify',
+    email: parsed.email,
+    phone: parsed.phone,
+    code: cleanCode,
+  });
+
+  if (!webhookRes.ok) {
+    res.status(502).json({
+      ok: false,
+      success: false,
+      error: webhookRes.error || 'Code incorrect',
+    });
+    return;
+  }
+
+  if (!webhookRes.data || webhookRes.data.success !== true) {
+    res.status(401).json({ ok: false, success: false, error: 'Code incorrect' });
+    return;
+  }
+
+  // Prune expired tokens before issuing a fresh single-use reset token
+  const now = Date.now();
+  for (const [k, v] of adminResetTokens.entries()) {
+    if (v.expiresAt <= now) adminResetTokens.delete(k);
+  }
+
+  const resetToken = crypto.randomBytes(32).toString('hex');
+  adminResetTokens.set(resetToken, {
+    expiresAt: now + RESET_TOKEN_TTL_MS,
+    target: parsed.kind === 'email' ? parsed.email : parsed.phone,
+  });
+
+  res.json({ ok: true, success: true, resetToken });
+});
+
+app.post('/api/auth/admin/forgot/reset', (req, res) => {
+  const { resetToken, newPassword, confirmPassword } = req.body as {
+    resetToken?: unknown;
+    newPassword?: unknown;
+    confirmPassword?: unknown;
+  };
+
+  if (typeof resetToken !== 'string' || !resetToken.trim()) {
+    res.status(401).json({ ok: false, error: 'Session de réinitialisation invalide.' });
+    return;
+  }
+
+  const entry = adminResetTokens.get(resetToken.trim());
+  if (!entry || entry.expiresAt <= Date.now()) {
+    adminResetTokens.delete(resetToken.trim());
+    res.status(401).json({
+      ok: false,
+      error: 'Le délai a expiré. Recommencez la vérification du code.',
+    });
+    return;
+  }
+
+  const cleanNewPassword = typeof newPassword === 'string' ? newPassword.trim() : '';
+  const cleanConfirm = typeof confirmPassword === 'string' ? confirmPassword.trim() : '';
+
+  if (cleanNewPassword.length < 4 || cleanNewPassword.length > 128) {
+    res.status(400).json({
+      ok: false,
+      error: 'Le nouveau mot de passe doit contenir au moins 4 caractères.',
+    });
+    return;
+  }
+
+  if (cleanNewPassword !== cleanConfirm) {
+    res.status(400).json({
+      ok: false,
+      error: 'Les mots de passe ne correspondent pas.',
+    });
+    return;
+  }
+
+  // Consume single-use token only after input validation passes
+  adminResetTokens.delete(resetToken.trim());
+
+  const { salt, hash } = hashPassword(cleanNewPassword);
+  const currentEnvPassword = getEnvAdminPassword();
+  const ownerEmail = (serverStore.ownerAccess?.email || ADMIN_EMAIL).trim().toLowerCase();
+
+  serverStore.adminAuth = {
+    email: ownerEmail,
+    salt,
+    passwordHash: hash,
+    configuredAt: new Date().toISOString(),
+    resetOverride: true,
+    overriddenEnvHash: currentEnvPassword.length > 0 ? sha256Hex(currentEnvPassword) : undefined,
+  };
+
+  if (cleanNewPassword.length <= 32) {
+    serverStore.ownerAccess = {
+      ...serverStore.ownerAccess,
+      pin: cleanNewPassword.toUpperCase(),
+    };
+  }
+
+  revokeAdminSessions();
+  appendServerSecurityLog(
+    serverStore.ownerAccess?.name || 'Admin STE BELHAJ SUD',
+    'owner',
+    'Réinitialisation Mot de passe Admin',
+    `Code changé via vérification OTP (${entry.target})`
+  );
+  serverStore.version += 1;
+  saveStore(serverStore);
+
+  res.json({ ok: true, success: true });
+});
+
 app.post('/api/auth/employee/login', (req, res) => {
   const { email, code } = req.body as { email?: unknown; code?: unknown };
   const cleanEmail = typeof email === 'string' ? email.trim().toLowerCase() : '';

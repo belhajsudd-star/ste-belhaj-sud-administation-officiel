@@ -154,6 +154,20 @@ interface AppContextValue {
   setupAdmin: (email: string, password: string, confirmPassword: string) => Promise<{ ok: boolean; error?: string }>;
   loginAsAdmin: (email: string, password: string) => Promise<{ ok: boolean; error?: string }>;
   loginAsEmployee: (email: string, code: string) => Promise<{ ok: boolean; error?: string }>;
+  sendOtpCode: (email: string, phone: string) => Promise<{ ok: boolean; error?: string }>;
+  verifyOtpCode: (email: string, phone: string, code: string) => Promise<{ ok: boolean; error?: string }>;
+  sendAdminForgotCode: (target: string) => Promise<{ ok: boolean; email?: string; phone?: string; error?: string }>;
+  verifyAdminForgotCode: (
+    target: string,
+    email: string,
+    phone: string,
+    code: string
+  ) => Promise<{ ok: boolean; resetToken?: string; error?: string }>;
+  resetAdminForgotPassword: (
+    resetToken: string,
+    newPassword: string,
+    confirmPassword: string
+  ) => Promise<{ ok: boolean; error?: string }>;
   ownerAccess: OwnerAccess | null;
   updateOwnerAccess: (payload: {
     name: string;
@@ -1034,6 +1048,109 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
   };
 
+  const sendOtpCode = async (
+    email: string,
+    phone: string
+  ): Promise<{ ok: boolean; error?: string }> => {
+    try {
+      const { res, data } = await fetchJsonWithRetry('/api/auth/otp/send', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email, phone }),
+      });
+      if (!res.ok || data.success === false) {
+        return { ok: false, error: data.error || 'Impossible d’envoyer le code.' };
+      }
+      return { ok: true };
+    } catch {
+      return { ok: false, error: 'Impossible de joindre le service d’envoi.' };
+    }
+  };
+
+  const verifyOtpCode = async (
+    email: string,
+    phone: string,
+    code: string
+  ): Promise<{ ok: boolean; error?: string }> => {
+    try {
+      const { res, data } = await fetchJsonWithRetry('/api/auth/otp/verify', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email, phone, code }),
+      });
+      if (!res.ok || data.success !== true) {
+        return { ok: false, error: data.error || 'Code incorrect' };
+      }
+      finishAuthenticatedSession(data as any);
+      return { ok: true };
+    } catch {
+      return { ok: false, error: 'Code incorrect' };
+    }
+  };
+
+  const sendAdminForgotCode = async (
+    target: string
+  ): Promise<{ ok: boolean; email?: string; phone?: string; error?: string }> => {
+    try {
+      const { res, data } = await fetchJsonWithRetry('/api/auth/admin/forgot/send', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ target }),
+      });
+      if (!res.ok || data.success === false) {
+        return { ok: false, error: data.error || 'Impossible d’envoyer le code.' };
+      }
+      return {
+        ok: true,
+        email: typeof data.email === 'string' ? data.email : '',
+        phone: typeof data.phone === 'string' ? data.phone : '',
+      };
+    } catch {
+      return { ok: false, error: 'Impossible de joindre le service d’envoi.' };
+    }
+  };
+
+  const verifyAdminForgotCode = async (
+    target: string,
+    email: string,
+    phone: string,
+    code: string
+  ): Promise<{ ok: boolean; resetToken?: string; error?: string }> => {
+    try {
+      const { res, data } = await fetchJsonWithRetry('/api/auth/admin/forgot/verify', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ target, email, phone, code }),
+      });
+      if (!res.ok || data.success !== true || typeof data.resetToken !== 'string') {
+        return { ok: false, error: data.error || 'Code incorrect' };
+      }
+      return { ok: true, resetToken: data.resetToken };
+    } catch {
+      return { ok: false, error: 'Code incorrect' };
+    }
+  };
+
+  const resetAdminForgotPassword = async (
+    resetToken: string,
+    newPassword: string,
+    confirmPassword: string
+  ): Promise<{ ok: boolean; error?: string }> => {
+    try {
+      const { res, data } = await fetchJsonWithRetry('/api/auth/admin/forgot/reset', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ resetToken, newPassword, confirmPassword }),
+      });
+      if (!res.ok || data.success !== true) {
+        return { ok: false, error: data.error || 'Erreur lors du changement du mot de passe.' };
+      }
+      return { ok: true };
+    } catch {
+      return { ok: false, error: 'Connexion au service local interrompue. Réessayez.' };
+    }
+  };
+
   // Sync rolesStore PINs & owner label from the single server list (ownerAccess + employeeCodes)
   useEffect(() => {
     if (!ownerAccess && employeeCodes.length === 0) return;
@@ -1595,6 +1712,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         setupAdmin,
         loginAsAdmin,
         loginAsEmployee,
+        sendOtpCode,
+        verifyOtpCode,
+        sendAdminForgotCode,
+        verifyAdminForgotCode,
+        resetAdminForgotPassword,
         ownerAccess,
         updateOwnerAccess,
         employeeCodes,
