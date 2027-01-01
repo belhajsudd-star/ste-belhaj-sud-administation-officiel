@@ -5,8 +5,6 @@ import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { GoogleGenAI } from '@google/genai';
-import { initializeApp as initAdminApp, getApps as getAdminApps, getApp as getAdminApp } from 'firebase-admin/app';
-import { getAuth as getAdminAuth } from 'firebase-admin/auth';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -672,11 +670,116 @@ const loadFirebaseProjectId = (): string | null => {
   }
 };
 
-const getFirebaseAdminAuth = () => {
-  const projectId = loadFirebaseProjectId();
-  if (!projectId) return null;
-  const adminApp = getAdminApps().length > 0 ? getAdminApp() : initAdminApp({ projectId });
-  return getAdminAuth(adminApp);
+const FIREBASE_JWKS_URL =
+  'https://www.googleapis.com/service_accounts/v1/jwk/securetoken@system.gserviceaccount.com';
+
+interface CachedJwks {
+  expiresAt: number;
+  keys: Map<string, crypto.KeyObject>;
+}
+
+let firebaseJwksCache: CachedJwks | null = null;
+
+const decodeBase64Url = (input: string): Buffer => {
+  const padded = input.replace(/-/g, '+').replace(/_/g, '/');
+  const padLen = (4 - (padded.length % 4)) % 4;
+  return Buffer.from(padded + '='.repeat(padLen), 'base64');
+};
+
+const fetchFirebasePublicKeys = async (forceRefresh = false): Promise<Map<string, crypto.KeyObject>> => {
+  if (!forceRefresh && firebaseJwksCache && firebaseJwksCache.expiresAt > Date.now()) {
+    return firebaseJwksCache.keys;
+  }
+  const resp = await fetch(FIREBASE_JWKS_URL, { signal: AbortSignal.timeout(10000) });
+  if (!resp.ok) {
+    throw new Error('Failed to fetch Firebase JWKS');
+  }
+  const body = (await resp.json()) as { keys?: Array<Record<string, unknown>> };
+  const map = new Map<string, crypto.KeyObject>();
+  if (Array.isArray(body.keys)) {
+    for (const jwk of body.keys) {
+      if (typeof jwk.kid === 'string' && jwk.kty === 'RSA') {
+        const keyObj = crypto.createPublicKey({ key: jwk as unknown as crypto.JsonWebKey, format: 'jwk' });
+        map.set(jwk.kid, keyObj);
+      }
+    }
+  }
+  const cacheControl = resp.headers.get('cache-control') || '';
+  const maxAgeMatch = cacheControl.match(/max-age=(\d+)/i);
+  const ttlMs = maxAgeMatch ? Math.max(60, Math.min(3600, Number(maxAgeMatch[1]))) * 1000 : 30 * 60 * 1000;
+  firebaseJwksCache = { expiresAt: Date.now() + ttlMs, keys: map };
+  return map;
+};
+
+interface VerifiedFirebaseToken {
+  email?: string;
+  phone_number?: string;
+  sub: string;
+}
+
+const verifyFirebaseIdToken = async (
+  token: string,
+  projectId: string
+): Promise<VerifiedFirebaseToken> => {
+  const parts = token.split('.');
+  if (parts.length !== 3) {
+    throw new Error('Malformed token');
+  }
+  const [headerB64, payloadB64, signatureB64] = parts;
+  const header = JSON.parse(decodeBase64Url(headerB64).toString('utf8')) as {
+    alg?: unknown;
+    kid?: unknown;
+  };
+  if (header.alg !== 'RS256' || typeof header.kid !== 'string' || !header.kid) {
+    throw new Error('Unsupported token header');
+  }
+
+  let keys = await fetchFirebasePublicKeys(false);
+  let pubKey = keys.get(header.kid);
+  if (!pubKey) {
+    keys = await fetchFirebasePublicKeys(true);
+    pubKey = keys.get(header.kid);
+  }
+  if (!pubKey) {
+    throw new Error('Unknown signing key');
+  }
+
+  const signingInput = Buffer.from(`${headerB64}.${payloadB64}`, 'utf8');
+  const signature = decodeBase64Url(signatureB64);
+  const validSig = crypto.verify('RSA-SHA256', signingInput, pubKey, signature);
+  if (!validSig) {
+    throw new Error('Invalid token signature');
+  }
+
+  const payload = JSON.parse(decodeBase64Url(payloadB64).toString('utf8')) as {
+    iss?: unknown;
+    aud?: unknown;
+    exp?: unknown;
+    iat?: unknown;
+    sub?: unknown;
+    email?: unknown;
+    phone_number?: unknown;
+  };
+  const nowSec = Math.floor(Date.now() / 1000);
+  const expectedIss = `https://securetoken.google.com/${projectId}`;
+  if (payload.iss !== expectedIss || payload.aud !== projectId) {
+    throw new Error('Invalid token issuer or audience');
+  }
+  if (typeof payload.sub !== 'string' || payload.sub.trim().length === 0) {
+    throw new Error('Missing subject');
+  }
+  if (typeof payload.exp !== 'number' || payload.exp <= nowSec) {
+    throw new Error('Token expired');
+  }
+  if (typeof payload.iat !== 'number' || payload.iat > nowSec + 60) {
+    throw new Error('Token issued in the future');
+  }
+
+  return {
+    sub: payload.sub,
+    email: typeof payload.email === 'string' ? payload.email : undefined,
+    phone_number: typeof payload.phone_number === 'string' ? payload.phone_number : undefined,
+  };
 };
 
 const normalizePhoneDigits = (raw: unknown): string => {
@@ -697,8 +800,8 @@ app.post('/api/auth/firebase/login', async (req, res) => {
     return;
   }
 
-  const adminAuth = getFirebaseAdminAuth();
-  if (!adminAuth) {
+  const projectId = loadFirebaseProjectId();
+  if (!projectId) {
     res.status(503).json({ error: 'Firebase Auth non configuré sur le serveur.' });
     return;
   }
@@ -706,7 +809,7 @@ app.post('/api/auth/firebase/login', async (req, res) => {
   let decodedEmail = '';
   let decodedPhoneDigits = '';
   try {
-    const decoded = await adminAuth.verifyIdToken(idToken.trim());
+    const decoded = await verifyFirebaseIdToken(idToken.trim(), projectId);
     decodedEmail = typeof decoded.email === 'string' ? decoded.email.trim().toLowerCase() : '';
     decodedPhoneDigits = normalizePhoneDigits(decoded.phone_number);
   } catch {
